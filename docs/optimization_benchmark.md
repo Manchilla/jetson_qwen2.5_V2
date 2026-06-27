@@ -23,3 +23,4 @@ Configuration:
 |---|---|---|---:|---:|---|---|---:|---|
 | 0 | `1692979` | Baseline split RoPEKV + DecodeAttention plugins | 14.907301566187916 | 3.734990044521198 | 4319/7620 MB | 4107/7620 MB | 1541.3054084777832 | Current verified stage-13 state |
 | 1 | `22f5938` | AWQLinearPlugin decode GEMV, one output column per block | 14.90355986347245 | 3.665004476746727 | 4317/7620 MB | 4203/7620 MB | 1541.3054084777832 | Regressed decode; next iteration should reduce GEMV launch/block overhead |
+| 2 | `a9f3bf3` | INT4 unpack vectorized by packed 8-output GEMV block | 14.911332407696248 | 14.664253672326808 | 4297/7620 MB | 4066/7620 MB | 1541.3054084777832 | Large decode gain from reducing GEMV block count and reusing packed qweight/qzero loads |
