@@ -10,11 +10,12 @@
   "is_final_qwen_engine": true,
   "iterations": 10,
   "warmup": 3,
-  "latency_ms_mean": 17173.899609375,
-  "latency_ms_median": 17174.0068359375,
-  "latency_ms_min": 17168.462890625,
-  "latency_ms_max": 17178.61328125,
-  "tokens_per_second": 14.906529156129961,
+  "latency_ms_mean": 17180.6470703125,
+  "latency_ms_median": 17173.453125,
+  "latency_ms_min": 17164.330078125,
+  "latency_ms_max": 17224.61328125,
+  "tokens_per_second": 14.897287817060285,
   "torch_cuda_peak_allocated_mb": 0.58056640625,
-  "engine_size_mb": 1551.121753692627
+  "engine_size_mb": 1551.121753692627,
+  "bindings_reused": true
 }
