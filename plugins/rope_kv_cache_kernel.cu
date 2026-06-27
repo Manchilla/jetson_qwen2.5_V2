@@ -17,9 +17,10 @@ __device__ void apply_rope_half_pair(half& first, half& second, int position, in
 }
 
 __global__ void rope_update_kernel(
-    half* q,
-    half* k,
+    const half* q,
+    const half* k,
     const half* v,
+    half* q_out,
     half* k_cache,
     half* v_cache,
     int q_heads,
@@ -39,7 +40,11 @@ __global__ void rope_update_kernel(
     int half_dim = head_dim / 2;
     if (dim < half_dim) {
       int base = idx;
-      apply_rope_half_pair(q[base], q[base + half_dim], past_len + token, dim, head_dim, rope_theta);
+      half first = q[base];
+      half second = q[base + half_dim];
+      apply_rope_half_pair(first, second, past_len + token, dim, head_dim, rope_theta);
+      q_out[base] = first;
+      q_out[base + half_dim] = second;
     }
   }
 
@@ -51,9 +56,12 @@ __global__ void rope_update_kernel(
     int half_dim = head_dim / 2;
     if (dim < half_dim) {
       int base = idx;
-      apply_rope_half_pair(k[base], k[base + half_dim], past_len + token, dim, head_dim, rope_theta);
+      half first = k[base];
+      half second = k[base + half_dim];
+      apply_rope_half_pair(first, second, past_len + token, dim, head_dim, rope_theta);
+      k_cache[cache_offset] = first;
+      k_cache[cache_offset + half_dim] = second;
     }
-    k_cache[cache_offset] = k[idx];
     v_cache[cache_offset] = v[idx];
   }
 }
@@ -61,9 +69,10 @@ __global__ void rope_update_kernel(
 }  // namespace
 
 extern "C" cudaError_t qwen_rope_kv_cache_update_fp16(
-    half* q,
-    half* k,
+    const half* q,
+    const half* k,
     const half* v,
+    half* q_out,
     half* k_cache,
     half* v_cache,
     int q_heads,
@@ -78,6 +87,6 @@ extern "C" cudaError_t qwen_rope_kv_cache_update_fp16(
   int threads = 256;
   int blocks = (total + threads - 1) / threads;
   rope_update_kernel<<<blocks, threads, 0, stream>>>(
-      q, k, v, k_cache, v_cache, q_heads, kv_heads, seq_len, head_dim, max_seq_len, past_len, rope_theta);
+      q, k, v, q_out, k_cache, v_cache, q_heads, kv_heads, seq_len, head_dim, max_seq_len, past_len, rope_theta);
   return cudaGetLastError();
 }

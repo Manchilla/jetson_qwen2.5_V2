@@ -16,9 +16,10 @@ cudaError_t qwen_rmsnorm_fp16(
     cudaStream_t stream);
 
 cudaError_t qwen_rope_kv_cache_update_fp16(
-    half* q,
-    half* k,
+    const half* q,
+    const half* k,
     const half* v,
+    half* q_out,
     half* k_cache,
     half* v_cache,
     int q_heads,

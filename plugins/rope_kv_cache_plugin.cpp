@@ -97,9 +97,7 @@ class RoPEKVCacheUpdatePlugin final : public IPluginV2DynamicExt {
     (void) nbInputs;
     (void) outputs;
     (void) nbOutputs;
-    std::size_t q_bytes = static_cast<std::size_t>(q_heads_) * head_dim_ * sizeof(half);
-    std::size_t k_bytes = static_cast<std::size_t>(kv_heads_) * head_dim_ * sizeof(half);
-    return q_bytes + k_bytes;
+    return 0;
   }
 
   int32_t enqueue(
@@ -111,22 +109,12 @@ class RoPEKVCacheUpdatePlugin final : public IPluginV2DynamicExt {
       cudaStream_t stream) noexcept override {
     (void) inputDesc;
     (void) outputDesc;
-    std::size_t q_elems = static_cast<std::size_t>(q_heads_) * head_dim_;
-    std::size_t k_elems = static_cast<std::size_t>(kv_heads_) * head_dim_;
-    half* q_tmp = static_cast<half*>(workspace);
-    half* k_tmp = q_tmp + q_elems;
-    cudaError_t status = cudaMemcpyAsync(q_tmp, inputs[0], q_elems * sizeof(half), cudaMemcpyDeviceToDevice, stream);
-    if (status != cudaSuccess) {
-      return 1;
-    }
-    status = cudaMemcpyAsync(k_tmp, inputs[1], k_elems * sizeof(half), cudaMemcpyDeviceToDevice, stream);
-    if (status != cudaSuccess) {
-      return 1;
-    }
-    status = qwen_rope_kv_cache_update_fp16(
-        q_tmp,
-        k_tmp,
+    (void) workspace;
+    cudaError_t status = qwen_rope_kv_cache_update_fp16(
+        static_cast<const half*>(inputs[0]),
+        static_cast<const half*>(inputs[1]),
         static_cast<const half*>(inputs[2]),
+        static_cast<half*>(outputs[0]),
         const_cast<half*>(static_cast<const half*>(inputs[3])),
         const_cast<half*>(static_cast<const half*>(inputs[4])),
         q_heads_,
@@ -137,10 +125,6 @@ class RoPEKVCacheUpdatePlugin final : public IPluginV2DynamicExt {
         past_len_,
         rope_theta_,
         stream);
-    if (status != cudaSuccess) {
-      return 1;
-    }
-    status = cudaMemcpyAsync(outputs[0], q_tmp, q_elems * sizeof(half), cudaMemcpyDeviceToDevice, stream);
     return status == cudaSuccess ? 0 : 1;
   }
 
