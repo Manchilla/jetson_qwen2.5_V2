@@ -70,6 +70,49 @@ __global__ void awq_linear_w4a16_kernel(
   y[row * out_features + out_col] = __float2half(acc);
 }
 
+__global__ void awq_linear_w4a16_gemv_kernel(
+    const half* x,
+    const std::int32_t* qweight,
+    const std::int32_t* qzeros,
+    const half* scales,
+    half* y,
+    int in_features,
+    int out_features,
+    int out_packed,
+    int group_size) {
+  int out_col = blockIdx.x;
+  if (out_col >= out_features) {
+    return;
+  }
+
+  int pack_col = out_col >> 3;
+  int nibble = awq_nibble_for_logical_col(out_col & 7);
+  float thread_acc = 0.0f;
+  for (int in_col = threadIdx.x; in_col < in_features; in_col += blockDim.x) {
+    int group = in_col / group_size;
+    int w = unpack_int4(qweight[in_col * out_packed + pack_col], nibble);
+    int z = unpack_int4(qzeros[group * out_packed + pack_col], nibble);
+    float scale = __half2float(scales[group * out_features + out_col]);
+    float xv = __half2float(x[in_col]);
+    thread_acc += xv * (static_cast<float>(w - z) * scale);
+  }
+
+  extern __shared__ float partial_sums[];
+  partial_sums[threadIdx.x] = thread_acc;
+  __syncthreads();
+
+  for (int stride = blockDim.x >> 1; stride > 0; stride >>= 1) {
+    if (threadIdx.x < stride) {
+      partial_sums[threadIdx.x] += partial_sums[threadIdx.x + stride];
+    }
+    __syncthreads();
+  }
+
+  if (threadIdx.x == 0) {
+    y[out_col] = __float2half(partial_sums[0]);
+  }
+}
+
 }  // namespace
 
 extern "C" cudaError_t qwen_awq_linear_smoke_fp16(
@@ -98,6 +141,14 @@ extern "C" cudaError_t qwen_awq_linear_w4a16_fp16(
     int group_size,
     cudaStream_t stream) {
   int out_packed = (out_features + 7) / 8;
+  if (rows == 1) {
+    dim3 block(128);
+    dim3 grid(out_features);
+    std::size_t shared_bytes = block.x * sizeof(float);
+    awq_linear_w4a16_gemv_kernel<<<grid, block, shared_bytes, stream>>>(
+        x, qweight, qzeros, scales, y, in_features, out_features, out_packed, group_size);
+    return cudaGetLastError();
+  }
   dim3 block(128);
   dim3 grid((out_features + block.x - 1) / block.x, rows);
   awq_linear_w4a16_kernel<<<grid, block, 0, stream>>>(
