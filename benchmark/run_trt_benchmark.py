@@ -68,7 +68,15 @@ def main() -> int:
     output_name = outputs[0]
 
     input_shape = (batch, seq_len)
-    if -1 in tuple(engine.get_tensor_shape("input_ids")):
+    declared_input_shape = tuple(engine.get_tensor_shape("input_ids"))
+    fixed_decode_shape = False
+    if args.kind == "decode":
+        if seq_len != 1 or declared_input_shape != input_shape:
+            raise RuntimeError(
+                f"Decode benchmark requires a fixed input_ids shape {input_shape}, got {declared_input_shape}"
+            )
+        fixed_decode_shape = True
+    if -1 in declared_input_shape:
         context.set_input_shape("input_ids", input_shape)
     bindings: dict[str, torch.Tensor] = {
         "input_ids": torch.randint(0, int(metadata.get("vocab_size", 151936)), input_shape, device="cuda", dtype=torch.int32)
@@ -139,6 +147,7 @@ def main() -> int:
         "torch_cuda_peak_allocated_mb": float(torch.cuda.max_memory_allocated() / (1024 * 1024)),
         "engine_size_mb": float(engine_path.stat().st_size / (1024 * 1024)),
         "bindings_reused": bool(bindings_reused),
+        "fixed_decode_shape": bool(fixed_decode_shape),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if args.output:
