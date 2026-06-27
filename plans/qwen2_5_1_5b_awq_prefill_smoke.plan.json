@@ -1,0 +1,13 @@
+{
+  "mode": "prefill",
+  "engine_kind": "smoke_constant_logits",
+  "is_final_qwen_engine": false,
+  "inputs": [
+    "input_ids",
+    "position_ids"
+  ],
+  "outputs": [
+    "logits_last"
+  ],
+  "vocab_size": 151936
+}

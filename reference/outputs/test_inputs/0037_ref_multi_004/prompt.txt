@@ -1,0 +1,9 @@
+<|im_start|>system
+You are a patient engineering assistant.<|im_end|>
+<|im_start|>user
+The decode speed is lower than expected.<|im_end|>
+<|im_start|>assistant
+First fix the benchmark conditions and inspect the timeline.<|im_end|>
+<|im_start|>user
+How do I decide whether the bottleneck is KV cache memory access or kernel launch overhead?<|im_end|>
+<|im_start|>assistant

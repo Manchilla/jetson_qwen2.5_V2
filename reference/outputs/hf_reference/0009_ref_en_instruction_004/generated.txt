@@ -1,0 +1,8 @@
+1. Verify the model architecture and parameters.
+2. Check if the input data is correctly formatted and within expected ranges.
+3. Ensure that the conversion process did not introduce any errors or omissions in the weight values.
+4. Compare the converted weights with the original ones using tools like `torch.load` and `torch.save`.
+5. Examine the gradients during training to identify potential issues causing incorrect logits.
+6. Review the code used for loading, saving, and converting the model weights.
+7. Use logging mechanisms to track the flow of data through your model and monitor the gradient updates.
+8. If possible, retrain the model

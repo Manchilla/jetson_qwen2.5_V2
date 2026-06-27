@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长把技术材料压缩成结构化摘要。<|im_end|>
+<|im_start|>user
+将这段话概括为四个工程产物：环境报告、量化配置、转换 manifest、benchmark 报告。每个产物只写一句用途。<|im_end|>
+<|im_start|>assistant

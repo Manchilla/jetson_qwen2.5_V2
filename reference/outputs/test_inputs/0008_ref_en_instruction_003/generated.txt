@@ -1,0 +1,5 @@
+Model quantization artifacts refer to the imperfections or errors that occur during the process of converting a floating-point neural network model into a lower-precision one, typically for deployment on resource-constrained devices like mobile phones or embedded systems. These artifacts can include:
+
+1. **Quantization Errors**: This is the most common type of artifact where the precision loss due to quantizing the weights (e.g., from 32-bit floats to 8-bit integers) results in inaccuracies.
+
+2. **Range Reduction**: The range of values in the input data may be reduced when quantized, leading to potential issues with gradient computation if gradients need

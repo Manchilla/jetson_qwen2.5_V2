@@ -1,0 +1,12 @@
+To determine if the bottleneck is due to KV cache memory access or kernel launch overhead, you can follow these steps:
+
+1. **Analyze Memory Access Patterns**: 
+   - Use profiling tools like `perf` on Linux systems or similar tools for other platforms to analyze how frequently your code accesses the KV cache.
+   - Look at the number of cache misses and compare it with the total number of memory accesses.
+
+2. **Check Cache Hit Ratio**:
+   - If the cache hit ratio is very low (e.g., less than 50%), then the bottleneck might be in KV cache memory access.
+   - A high cache hit ratio indicates that most data is already in the cache, reducing the need for disk reads/writes.
+
+3. **Kernel Launch Overhead**:
+   - Kernel

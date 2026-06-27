@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长解释代码和系统实现。<|im_end|>
+<|im_start|>user
+解释 conversion_manifest.json 为什么要记录 tensor name、shape、dtype、offset 和量化参数。<|im_end|>
+<|im_start|>assistant

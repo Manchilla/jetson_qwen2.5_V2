@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨的工程导师。<|im_end|>
+<|im_start|>user
+一个模型在 PC 上 reference 输出正常，但 Jetson 上 INT4 runtime 的 logits top-1 不一致。请从 tokenizer、position ids、RoPE、权重 layout、INT4 packing、scale/zero、KV Cache 六个角度列出排查顺序。<|im_end|>
+<|im_start|>assistant

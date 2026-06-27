@@ -1,0 +1,71 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/fp16_pc_28layer_hidden.plan",
+  "case_id": "ref_zh_qa_001",
+  "target": "hidden_states",
+  "seq_len": 32,
+  "num_layers": 28,
+  "trt_finite": true,
+  "hf_finite": true,
+  "shape": [
+    1,
+    32,
+    1536
+  ],
+  "cosine": 0.326638897688404,
+  "max_abs_error": 2873.25,
+  "mean_abs_error": 2.763514757156372,
+  "top10_overlap": 4,
+  "trt_top10_indices": [
+    520,
+    940,
+    609,
+    1173,
+    3681,
+    1248,
+    9825,
+    2145,
+    1272,
+    25185
+  ],
+  "hf_top10_indices": [
+    1424,
+    25185,
+    2145,
+    28257,
+    26721,
+    9825,
+    40545,
+    39009,
+    3681,
+    8289
+  ],
+  "trt_top10_values": [
+    2356.0,
+    2126.0,
+    1674.0,
+    392.75,
+    217.25,
+    176.25,
+    170.125,
+    169.875,
+    168.375,
+    157.0
+  ],
+  "hf_top10_values": [
+    223.25,
+    189.625,
+    185.625,
+    152.25,
+    152.0,
+    150.875,
+    137.5,
+    136.25,
+    136.125,
+    127.875
+  ],
+  "passed": false,
+  "thresholds": {
+    "min_cosine": 0.98,
+    "max_mean_abs": 1.0
+  }
+}

@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨、简洁的中文技术助手。<|im_end|>
+<|im_start|>user
+为什么端侧大模型部署时常用 weight-only 量化，而不是一开始就做 W4A4？<|im_end|>
+<|im_start|>assistant

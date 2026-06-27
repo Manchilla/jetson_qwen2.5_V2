@@ -1,0 +1,12 @@
+When dealing with the issue of poor long-context behavior in a language model after quantization, there could be several potential causes:
+
+### 1. **Quantization Loss**
+   - **Cause:** Quantization can introduce errors due to rounding or truncation of floating-point numbers.
+   - **Debugging Steps:**
+     - **Check Quantization Parameters:** Ensure that the parameters used for quantization (e.g., bit width) were chosen appropriately for your specific use case.
+     - **Compare Quantized vs. Non-Quantized Models:** Compare the performance of the quantized model against its non-quantized counterpart using metrics like perplexity on a test set.
+
+### 2. **Model Overfitting**
+   - **Cause:** The model might have learned patterns from the training data that do not generalize well to longer contexts.
+   - **Debugging Steps:**
+     - **Use Regularization Techniques:** Apply regularization methods such as dropout during training

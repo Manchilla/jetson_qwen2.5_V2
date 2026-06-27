@@ -1,0 +1,29 @@
+{
+  "mode": "decode",
+  "engine_kind": "qwen_decode_awq_plugin",
+  "is_final_qwen_engine": false,
+  "weight_source": "awq_plugin",
+  "weight_quantization": "awq_int4_w4a16_plugin",
+  "activation_dtype": "fp16",
+  "lm_head_dtype": "fp16",
+  "decode_strategy": "kv_cache_plugin_inplace_update",
+  "decode_past_len": 15,
+  "seq_len": 1,
+  "context_tokens": 16,
+  "batch_size": 1,
+  "num_layers": 1,
+  "total_layers": 28,
+  "inputs": [
+    "input_ids",
+    "layer0_k_cache",
+    "layer0_v_cache"
+  ],
+  "outputs": [
+    "hidden_last_layer"
+  ],
+  "output_hidden": true,
+  "fp16": true,
+  "debug_stage": null,
+  "plan_path": "/home/ubuntu/deploy/jetson_qwen25_trt_awq/plans/qwen_awq_plugin_decode_split_kv_regression_1layer.plan",
+  "model_dir": "/home/ubuntu/deploy/jetson_qwen25_trt_awq/models/awq_qwen2.5_1.5b"
+}

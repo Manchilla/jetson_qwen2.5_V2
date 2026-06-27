@@ -1,0 +1,5 @@
+<|im_start|>system
+You are a concise technical assistant.<|im_end|>
+<|im_start|>user
+Write a practical plan for moving from a PyTorch reference model to an optimized edge inference runtime.<|im_end|>
+<|im_start|>assistant

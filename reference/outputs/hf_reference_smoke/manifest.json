@@ -1,0 +1,16 @@
+{
+  "model_dir": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/model/Qwen2___5-1___5B-Instruct",
+  "device": "cuda",
+  "dtype": "torch.bfloat16",
+  "cases": [
+    {
+      "id": "ref_zh_qa_001",
+      "category": "zh_qa",
+      "case_dir": "0000_ref_zh_qa_001",
+      "prompt_tokens": 38,
+      "generated_tokens": 4,
+      "top1_token_id": 16,
+      "top1_logit": 21.125
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长把技术材料压缩成结构化摘要。<|im_end|>
+<|im_start|>user
+请总结：KV Cache 通过保存历史 token 的 K/V，避免 Decode 阶段重复计算历史序列。预分配 cache 可以减少动态分配和内存碎片。<|im_end|>
+<|im_start|>assistant

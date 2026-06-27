@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨、简洁的中文技术助手。<|im_end|>
+<|im_start|>user
+用一个小例子说明 group-wise INT4 量化中的 scale 和 zero point 分别起什么作用。<|im_end|>
+<|im_start|>assistant

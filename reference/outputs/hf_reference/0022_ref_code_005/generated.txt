@@ -1,0 +1,11 @@
+When dealing with large serialized engine or weight files, using `mmap` (Memory-Mapped File) can be an efficient way to load data into memory in chunks rather than loading everything at once. This approach is particularly useful for several reasons:
+
+1. **Reduced Memory Footprint**: Loading only the necessary parts of the file reduces the amount of physical memory used by your application.
+
+2. **Improved Performance**: By accessing specific sections of the file as needed, you avoid unnecessary disk I/O operations, which are much slower compared to RAM access.
+
+3. **Simplified Memory Management**: With `mmap`, you don't need to worry about managing pointers and offsets manually, making it easier to work with large datasets.
+
+4. **Efficient Data Access**: You can read or write data from the file without having to reposition the file pointer, which can improve performance.
+
+5. **Flexibility**: The size of each chunk that can be loaded can

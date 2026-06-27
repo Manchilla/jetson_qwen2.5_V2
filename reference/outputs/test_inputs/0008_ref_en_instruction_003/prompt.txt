@@ -1,0 +1,5 @@
+<|im_start|>system
+You are a concise technical assistant.<|im_end|>
+<|im_start|>user
+Describe the difference between model quantization artifacts and a serialized inference engine.<|im_end|>
+<|im_start|>assistant

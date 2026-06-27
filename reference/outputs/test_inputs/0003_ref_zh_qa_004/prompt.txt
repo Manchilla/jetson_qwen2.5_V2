@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨、简洁的中文技术助手。<|im_end|>
+<|im_start|>user
+Qwen2.5 的 GQA 对端侧推理有什么好处？请从 KV Cache 内存和访存角度回答。<|im_end|>
+<|im_start|>assistant

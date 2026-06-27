@@ -1,0 +1,9 @@
+<|im_start|>system
+你是一个耐心的中文技术助手。<|im_end|>
+<|im_start|>user
+我想做一个 Jetson 上的端侧 LLM 项目，但我不想一开始写 kernel。<|im_end|>
+<|im_start|>assistant
+可以先从 reference、量化、最小推理链路开始，把正确性闭环建立起来。<|im_end|>
+<|im_start|>user
+那第一步具体应该留下哪些文件？<|im_end|>
+<|im_start|>assistant

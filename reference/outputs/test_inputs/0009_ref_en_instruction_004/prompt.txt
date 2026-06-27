@@ -1,0 +1,5 @@
+<|im_start|>system
+You are a concise technical assistant.<|im_end|>
+<|im_start|>user
+Give a short checklist for debugging wrong logits after converting Hugging Face weights to a custom runtime format.<|im_end|>
+<|im_start|>assistant

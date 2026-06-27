@@ -1,0 +1,35 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/debug_attention_probs.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 1,
+  "is_final_qwen_engine": false,
+  "finite": true,
+  "shape": [
+    1,
+    12,
+    32,
+    32
+  ],
+  "output_dtype": "torch.float32",
+  "topk_indices": [
+    11264,
+    1090,
+    1024,
+    10669,
+    10240,
+    9216,
+    8192,
+    7168
+  ],
+  "topk_values": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ]
+}

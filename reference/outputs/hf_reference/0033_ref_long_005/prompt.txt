@@ -1,0 +1,5 @@
+<|im_start|>system
+You are a practical systems mentor.<|im_end|>
+<|im_start|>user
+Design a minimal correctness report for comparing an FP16 reference model and an AWQ INT4 model. Include metrics, sample selection, expected artifacts, and failure triage.<|im_end|>
+<|im_start|>assistant

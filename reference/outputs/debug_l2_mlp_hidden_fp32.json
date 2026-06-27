@@ -1,0 +1,34 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/debug_l2_mlp_hidden_fp32.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 3,
+  "is_final_qwen_engine": false,
+  "finite": true,
+  "shape": [
+    1,
+    32,
+    8960
+  ],
+  "output_dtype": "torch.float16",
+  "topk_indices": [
+    140453,
+    262662,
+    122533,
+    280183,
+    284422,
+    124016,
+    181745,
+    64438
+  ],
+  "topk_values": [
+    19.59375,
+    15.984375,
+    15.65625,
+    12.4609375,
+    10.3515625,
+    8.9140625,
+    8.1953125,
+    8.0625
+  ]
+}

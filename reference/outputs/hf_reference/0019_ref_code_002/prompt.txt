@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长解释代码和系统实现。<|im_end|>
+<|im_start|>user
+解释为什么在推理循环里反复 cudaMalloc 和 cudaFree 会导致延迟抖动。<|im_end|>
+<|im_start|>assistant

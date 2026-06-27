@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长解释代码和系统实现。<|im_end|>
+<|im_start|>user
+解释这段伪代码的作用：for token in generated: logits = runtime.decode(token, kv_cache); token = argmax(logits)。<|im_end|>
+<|im_start|>assistant

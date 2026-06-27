@@ -1,0 +1,25 @@
+{
+  "mode": "prefill",
+  "engine_kind": "qwen_prefill_awq_plugin",
+  "is_final_qwen_engine": true,
+  "weight_source": "awq_plugin",
+  "weight_quantization": "awq_int4_w4a16_plugin",
+  "activation_dtype": "fp16",
+  "lm_head_dtype": "fp16",
+  "decode_strategy": "",
+  "seq_len": 256,
+  "batch_size": 1,
+  "num_layers": 28,
+  "total_layers": 28,
+  "inputs": [
+    "input_ids"
+  ],
+  "outputs": [
+    "logits_last"
+  ],
+  "output_hidden": false,
+  "fp16": true,
+  "debug_stage": null,
+  "plan_path": "/home/ubuntu/deploy/jetson_qwen25_trt_awq/plans/qwen2_5_1_5b_awq_prefill.plan",
+  "model_dir": "/home/ubuntu/deploy/jetson_qwen25_trt_awq/models/awq_qwen2.5_1.5b"
+}

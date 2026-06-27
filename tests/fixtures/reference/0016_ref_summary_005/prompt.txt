@@ -1,0 +1,5 @@
+<|im_start|>system
+You summarize engineering notes clearly.<|im_end|>
+<|im_start|>user
+Summarize the tradeoff between W4A16 and W4A4 for a small edge LLM deployment.<|im_end|>
+<|im_start|>assistant

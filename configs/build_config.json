@@ -1,0 +1,28 @@
+{
+  "precision": "fp16",
+  "weight_quantization": "awq_int4",
+  "group_size": 128,
+  "prefill_profile": {
+    "min_s": 1,
+    "opt_s": 256,
+    "max_s": 1024
+  },
+  "decode_profile": {
+    "min_s": 1,
+    "opt_s": 1,
+    "max_s": 1
+  },
+  "plugins": {
+    "rmsnorm": true,
+    "awq_linear": true,
+    "rope_kv_cache_update": true,
+    "decode_attention": true
+  },
+  "jetson": {
+    "host": "192.168.10.50",
+    "user": "ubuntu",
+    "deploy_dir": "~/deploy/jetson_qwen25_trt_awq",
+    "cuda_home": "/usr/local/cuda",
+    "tensorrt_major": 10
+  }
+}

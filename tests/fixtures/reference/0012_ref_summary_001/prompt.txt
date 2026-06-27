@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长把技术材料压缩成结构化摘要。<|im_end|>
+<|im_start|>user
+请总结：端侧 LLM 部署通常先建立 FP16 reference，再做量化，再跑通最小推理链路，最后才做 KV Cache、算子融合和 benchmark。要求输出三条要点。<|im_end|>
+<|im_start|>assistant

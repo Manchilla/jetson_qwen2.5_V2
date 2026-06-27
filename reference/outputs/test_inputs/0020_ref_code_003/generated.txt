@@ -1,0 +1,12 @@
+TensorRT (Tensor Processing Unit Runtime) is a software library that accelerates deep learning inference by offloading the computation to dedicated hardware like NVIDIA's Tensor Cores or GPUs. It provides an efficient way to run deep neural network models on various platforms.
+
+Here’s a breakdown of the three functions you mentioned:
+
+1. **set_input_shape**:
+   - This function sets the input shape for a tensor in the context of TensorRT.
+   - In TensorRT, tensors are represented as `TRT::Tensor` objects, which have properties such as name, data type, dimensions, etc.
+   - The `set_input_shape` method allows you to specify the expected input shape for a particular operation or layer in your model.
+   - For example, if you're working with a Convolutional Neural Network (CNN), you might need to define the input image size before running inference.
+
+2. **set_tensor_address**:
+   - This function assigns memory

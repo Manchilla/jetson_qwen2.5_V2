@@ -1,0 +1,20 @@
+{
+  "mode": "fp16",
+  "engine_kind": "qwen_fp16_pc",
+  "is_final_qwen_engine": false,
+  "seq_len": 32,
+  "batch_size": 1,
+  "num_layers": 2,
+  "total_layers": 28,
+  "inputs": [
+    "input_ids"
+  ],
+  "outputs": [
+    "hidden_last_layer"
+  ],
+  "output_hidden": true,
+  "fp16": true,
+  "debug_stage": null,
+  "plan_path": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/fp16_pc_2layer_hidden.plan",
+  "model_dir": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/models/hf_qwen2.5_1.5b"
+}

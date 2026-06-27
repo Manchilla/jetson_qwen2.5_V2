@@ -1,0 +1,4 @@
+add_executable(bench_memory_smoke bench_memory.cpp)
+target_include_directories(bench_memory_smoke PRIVATE ${CMAKE_SOURCE_DIR}/runtime)
+target_link_libraries(bench_memory_smoke PRIVATE qwen_runtime)
+set_target_properties(bench_memory_smoke PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/benchmark)

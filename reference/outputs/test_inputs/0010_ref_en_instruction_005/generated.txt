@@ -1,0 +1,5 @@
+Benchmark results must specify the batch size, prompt length, output length, and warm-up policy for several reasons:
+
+1. **Batch Size**: The batch size determines how many samples or examples are processed in one go by the model. A larger batch size can lead to faster processing times but may also introduce more variability due to increased noise from multiple samples being processed together. Conversely, smaller batches ensure that each sample is processed independently, leading to more stable performance metrics.
+
+2. **Prompt Length**: Prompt length refers to the number of tokens (words) used as input to the model. Longer prompts require more computational resources and time to process, while

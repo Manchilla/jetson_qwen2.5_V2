@@ -1,0 +1,33 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/debug_input_norm.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 1,
+  "is_final_qwen_engine": false,
+  "finite": true,
+  "shape": [
+    1,
+    32,
+    1536
+  ],
+  "topk_indices": [
+    37473,
+    3681,
+    22113,
+    26721,
+    48225,
+    39824,
+    32865,
+    20254
+  ],
+  "topk_values": [
+    49.875,
+    25.71875,
+    25.71875,
+    25.71875,
+    15.96875,
+    10.34375,
+    8.8828125,
+    8.8359375
+  ]
+}

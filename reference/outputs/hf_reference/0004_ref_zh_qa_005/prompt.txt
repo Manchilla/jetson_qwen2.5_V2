@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨、简洁的中文技术助手。<|im_end|>
+<|im_start|>user
+Jetson Orin Nano 上为什么要同时关注 tokens/s、TTFT、峰值内存和功耗？<|im_end|>
+<|im_start|>assistant

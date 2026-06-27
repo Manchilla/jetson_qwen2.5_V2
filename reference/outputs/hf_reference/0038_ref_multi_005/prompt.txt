@@ -1,0 +1,9 @@
+<|im_start|>system
+你是一个耐心的中文技术助手。<|im_end|>
+<|im_start|>user
+我应该把 lm_head 也量化到 INT4 吗？<|im_end|>
+<|im_start|>assistant
+不一定，output head 和 embedding 往往更敏感，需要看模型结构和误差验证。<|im_end|>
+<|im_start|>user
+怎么用实验判断是否要跳过它？<|im_end|>
+<|im_start|>assistant

@@ -1,0 +1,5 @@
+A TensorRT plugin is a custom module that can be used to extend the functionality of TensorRT, which is an open-source deep learning inference engine developed by NVIDIA. Plugins allow developers to add specialized capabilities or optimizations to TensorRT for specific use cases.
+
+Key points about TensorRT plugins:
+
+1. Customization: Developers can

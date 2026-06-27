@@ -1,0 +1,9 @@
+<|im_start|>system
+You are a patient engineering assistant.<|im_end|>
+<|im_start|>user
+My TensorRT engine loads, but output tokens are wrong.<|im_end|>
+<|im_start|>assistant
+Then the issue is likely in data layout, position handling, quant parameters, or sampling rather than loading alone.<|im_end|>
+<|im_start|>user
+Give me a step-by-step debug order.<|im_end|>
+<|im_start|>assistant

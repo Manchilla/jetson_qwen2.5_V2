@@ -1,0 +1,43 @@
+# Build outputs
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# TensorRT/CUDA generated artifacts
+plans/*.plan
+plans/*.engine
+*.onnx
+*.trt
+
+# Large model artifacts
+model/
+models/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.gguf
+
+# Runtime logs and temporary files
+*.log
+*.tmp
+tmp/
+.cache/
+
+# OS/editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Windows alternate stream sidecar copied into WSL
+*:Zone.Identifier

@@ -1,0 +1,5 @@
+<|im_start|>system
+You are a practical systems mentor.<|im_end|>
+<|im_start|>user
+A small language model is quantized with W4A16. The developer observes good short-prompt results but poor long-context behavior. Explain likely causes and how to debug them.<|im_end|>
+<|im_start|>assistant

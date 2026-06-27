@@ -1,0 +1,22 @@
+### Minimal Correctness Report: Comparing FP16 Reference Model and AWQ INT4 Model
+
+#### 1. Introduction:
+This report compares the performance of two models: 
+- **FP16 Reference Model**: A baseline implementation using float32 (FP16) data types.
+- **AWQ INT4 Model**: An optimized version utilizing Arithmetic Weight Quantization (AWQ) with integer weights.
+
+The goal is to evaluate the accuracy, efficiency, and robustness of both models under various conditions.
+
+---
+
+#### 2. Metrics:
+- **Accuracy** (AUC): Area Under the ROC Curve.
+- **F1 Score**: Balance between precision and recall.
+- **Throughput**: Number of operations per second.
+- **Energy Efficiency**: Energy consumption per unit throughput.
+
+---
+
+#### 3. Sample Selection:
+- **Training Data**: Randomly selected from a large dataset containing images of varying resolutions and complexities.
+- **Validation Set**: Cons

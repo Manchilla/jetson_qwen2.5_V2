@@ -1,0 +1,11 @@
+To validate an INT4 weight-only language model against an FP16 reference, follow these steps:
+
+### 1. **Prepare the Model**
+   - Ensure that your INT4 weight-only model is correctly loaded and initialized.
+   - Verify that all weights in the model are stored as INT4 values.
+
+### 2. **Load the Reference Model**
+   - Load the FP16 reference model into memory for comparison purposes.
+
+### 3. **Convert INT4 Weights to FP16**
+   - Convert the INT4 weights of your INT4 model to FP16 format using appropriate conversion techniques or libraries designed for this purpose

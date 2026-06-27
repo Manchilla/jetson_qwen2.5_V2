@@ -1,0 +1,1 @@
+AWQ（Attention Weights Quantization）通过使用校准数据来观察激活分布，并在不影响输出的情况下压缩线性权重至4比特，从而实现高效且有效的模型量化。

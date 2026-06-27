@@ -1,0 +1,20 @@
+{
+  "max_seq_len": 1024,
+  "max_new_tokens": 128,
+  "batch_size": 1,
+  "prefill_engine_path": "plans/qwen2_5_1_5b_awq_prefill.plan",
+  "decode_engine_path": "plans/qwen2_5_1_5b_awq_decode.plan",
+  "plugin_library": "build/plugins/libqwen_trt_plugins.so",
+  "tokenizer_dir": "model/Qwen2___5-1___5B-Instruct",
+  "awq_model_dir": "models/awq_qwen2.5_1.5b",
+  "sampling": {
+    "mode": "greedy",
+    "temperature": 1.0,
+    "top_k": 1,
+    "top_p": 1.0
+  },
+  "stop": {
+    "eos_token_ids": [151645, 151643],
+    "stop_words": []
+  }
+}

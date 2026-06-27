@@ -1,0 +1,365 @@
+{
+  "source_reference_dir": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/reference/outputs/hf_reference",
+  "cases": [
+    {
+      "id": "ref_zh_qa_001",
+      "category": "zh_qa",
+      "case_dir": "0000_ref_zh_qa_001",
+      "prompt_tokens": 38,
+      "generated_tokens": 128,
+      "top1_token_id": 16,
+      "top1_logit": 21.125
+    },
+    {
+      "id": "ref_zh_qa_002",
+      "category": "zh_qa",
+      "case_dir": "0001_ref_zh_qa_002",
+      "prompt_tokens": 44,
+      "generated_tokens": 128,
+      "top1_token_id": 78882,
+      "top1_logit": 19.875
+    },
+    {
+      "id": "ref_zh_qa_003",
+      "category": "zh_qa",
+      "case_dir": "0002_ref_zh_qa_003",
+      "prompt_tokens": 41,
+      "generated_tokens": 128,
+      "top1_token_id": 29978,
+      "top1_logit": 21.5
+    },
+    {
+      "id": "ref_zh_qa_004",
+      "category": "zh_qa",
+      "case_dir": "0003_ref_zh_qa_004",
+      "prompt_tokens": 51,
+      "generated_tokens": 128,
+      "top1_token_id": 48,
+      "top1_logit": 21.75
+    },
+    {
+      "id": "ref_zh_qa_005",
+      "category": "zh_qa",
+      "case_dir": "0004_ref_zh_qa_005",
+      "prompt_tokens": 44,
+      "generated_tokens": 128,
+      "top1_token_id": 18493,
+      "top1_logit": 19.25
+    },
+    {
+      "id": "ref_zh_qa_006",
+      "category": "zh_qa",
+      "case_dir": "0005_ref_zh_qa_006",
+      "prompt_tokens": 44,
+      "generated_tokens": 128,
+      "top1_token_id": 18493,
+      "top1_logit": 20.75
+    },
+    {
+      "id": "ref_en_instruction_001",
+      "category": "en_instruction",
+      "case_dir": "0006_ref_en_instruction_001",
+      "prompt_tokens": 44,
+      "generated_tokens": 128,
+      "top1_token_id": 32,
+      "top1_logit": 23.5
+    },
+    {
+      "id": "ref_en_instruction_002",
+      "category": "en_instruction",
+      "case_dir": "0007_ref_en_instruction_002",
+      "prompt_tokens": 40,
+      "generated_tokens": 128,
+      "top1_token_id": 1249,
+      "top1_logit": 24.25
+    },
+    {
+      "id": "ref_en_instruction_003",
+      "category": "en_instruction",
+      "case_dir": "0008_ref_en_instruction_003",
+      "prompt_tokens": 34,
+      "generated_tokens": 128,
+      "top1_token_id": 1712,
+      "top1_logit": 24.75
+    },
+    {
+      "id": "ref_en_instruction_004",
+      "category": "en_instruction",
+      "case_dir": "0009_ref_en_instruction_004",
+      "prompt_tokens": 40,
+      "generated_tokens": 128,
+      "top1_token_id": 16,
+      "top1_logit": 23.5
+    },
+    {
+      "id": "ref_en_instruction_005",
+      "category": "en_instruction",
+      "case_dir": "0010_ref_en_instruction_005",
+      "prompt_tokens": 41,
+      "generated_tokens": 128,
+      "top1_token_id": 84971,
+      "top1_logit": 24.375
+    },
+    {
+      "id": "ref_en_instruction_006",
+      "category": "en_instruction",
+      "case_dir": "0011_ref_en_instruction_006",
+      "prompt_tokens": 40,
+      "generated_tokens": 128,
+      "top1_token_id": 39732,
+      "top1_logit": 22.375
+    },
+    {
+      "id": "ref_summary_001",
+      "category": "summary",
+      "case_dir": "0012_ref_summary_001",
+      "prompt_tokens": 72,
+      "generated_tokens": 87,
+      "top1_token_id": 16,
+      "top1_logit": 20.625
+    },
+    {
+      "id": "ref_summary_002",
+      "category": "summary",
+      "case_dir": "0013_ref_summary_002",
+      "prompt_tokens": 66,
+      "generated_tokens": 40,
+      "top1_token_id": 14419,
+      "top1_logit": 21.625
+    },
+    {
+      "id": "ref_summary_003",
+      "category": "summary",
+      "case_dir": "0014_ref_summary_003",
+      "prompt_tokens": 59,
+      "generated_tokens": 41,
+      "top1_token_id": 785,
+      "top1_logit": 26.25
+    },
+    {
+      "id": "ref_summary_004",
+      "category": "summary",
+      "case_dir": "0015_ref_summary_004",
+      "prompt_tokens": 62,
+      "generated_tokens": 94,
+      "top1_token_id": 82707,
+      "top1_logit": 20.125
+    },
+    {
+      "id": "ref_summary_005",
+      "category": "summary",
+      "case_dir": "0016_ref_summary_005",
+      "prompt_tokens": 44,
+      "generated_tokens": 160,
+      "top1_token_id": 4498,
+      "top1_logit": 23.75
+    },
+    {
+      "id": "ref_summary_006",
+      "category": "summary",
+      "case_dir": "0017_ref_summary_006",
+      "prompt_tokens": 54,
+      "generated_tokens": 67,
+      "top1_token_id": 99719,
+      "top1_logit": 21.75
+    },
+    {
+      "id": "ref_code_001",
+      "category": "code_explain",
+      "case_dir": "0018_ref_code_001",
+      "prompt_tokens": 48,
+      "generated_tokens": 192,
+      "top1_token_id": 107083,
+      "top1_logit": 25.5
+    },
+    {
+      "id": "ref_code_002",
+      "category": "code_explain",
+      "case_dir": "0019_ref_code_002",
+      "prompt_tokens": 39,
+      "generated_tokens": 192,
+      "top1_token_id": 18493,
+      "top1_logit": 24.25
+    },
+    {
+      "id": "ref_code_003",
+      "category": "code_explain",
+      "case_dir": "0020_ref_code_003",
+      "prompt_tokens": 41,
+      "generated_tokens": 192,
+      "top1_token_id": 25336,
+      "top1_logit": 23.5
+    },
+    {
+      "id": "ref_code_004",
+      "category": "code_explain",
+      "case_dir": "0021_ref_code_004",
+      "prompt_tokens": 40,
+      "generated_tokens": 192,
+      "top1_token_id": 63,
+      "top1_logit": 22.875
+    },
+    {
+      "id": "ref_code_005",
+      "category": "code_explain",
+      "case_dir": "0022_ref_code_005",
+      "prompt_tokens": 37,
+      "generated_tokens": 192,
+      "top1_token_id": 4498,
+      "top1_logit": 23.25
+    },
+    {
+      "id": "ref_code_006",
+      "category": "code_explain",
+      "case_dir": "0023_ref_code_006",
+      "prompt_tokens": 45,
+      "generated_tokens": 192,
+      "top1_token_id": 18493,
+      "top1_logit": 23.75
+    },
+    {
+      "id": "ref_short_001",
+      "category": "short_prompt",
+      "case_dir": "0024_ref_short_001",
+      "prompt_tokens": 22,
+      "generated_tokens": 53,
+      "top1_token_id": 14419,
+      "top1_logit": 21.125
+    },
+    {
+      "id": "ref_short_002",
+      "category": "short_prompt",
+      "case_dir": "0025_ref_short_002",
+      "prompt_tokens": 22,
+      "generated_tokens": 46,
+      "top1_token_id": 14903,
+      "top1_logit": 19.875
+    },
+    {
+      "id": "ref_short_003",
+      "category": "short_prompt",
+      "case_dir": "0026_ref_short_003",
+      "prompt_tokens": 24,
+      "generated_tokens": 64,
+      "top1_token_id": 32,
+      "top1_logit": 25.125
+    },
+    {
+      "id": "ref_short_004",
+      "category": "short_prompt",
+      "case_dir": "0027_ref_short_004",
+      "prompt_tokens": 23,
+      "generated_tokens": 32,
+      "top1_token_id": 82597,
+      "top1_logit": 19.375
+    },
+    {
+      "id": "ref_short_005",
+      "category": "short_prompt",
+      "case_dir": "0028_ref_short_005",
+      "prompt_tokens": 25,
+      "generated_tokens": 64,
+      "top1_token_id": 40,
+      "top1_logit": 22.75
+    },
+    {
+      "id": "ref_long_001",
+      "category": "long_prompt",
+      "case_dir": "0029_ref_long_001",
+      "prompt_tokens": 95,
+      "generated_tokens": 192,
+      "top1_token_id": 102121,
+      "top1_logit": 19.75
+    },
+    {
+      "id": "ref_long_002",
+      "category": "long_prompt",
+      "case_dir": "0030_ref_long_002",
+      "prompt_tokens": 75,
+      "generated_tokens": 192,
+      "top1_token_id": 18493,
+      "top1_logit": 19.25
+    },
+    {
+      "id": "ref_long_003",
+      "category": "long_prompt",
+      "case_dir": "0031_ref_long_003",
+      "prompt_tokens": 57,
+      "generated_tokens": 192,
+      "top1_token_id": 44220,
+      "top1_logit": 22.5
+    },
+    {
+      "id": "ref_long_004",
+      "category": "long_prompt",
+      "case_dir": "0032_ref_long_004",
+      "prompt_tokens": 64,
+      "generated_tokens": 192,
+      "top1_token_id": 29978,
+      "top1_logit": 20.875
+    },
+    {
+      "id": "ref_long_005",
+      "category": "long_prompt",
+      "case_dir": "0033_ref_long_005",
+      "prompt_tokens": 55,
+      "generated_tokens": 192,
+      "top1_token_id": 14374,
+      "top1_logit": 24.875
+    },
+    {
+      "id": "ref_multi_001",
+      "category": "multi_turn",
+      "case_dir": "0034_ref_multi_001",
+      "prompt_tokens": 78,
+      "generated_tokens": 160,
+      "top1_token_id": 18493,
+      "top1_logit": 17.375
+    },
+    {
+      "id": "ref_multi_002",
+      "category": "multi_turn",
+      "case_dir": "0035_ref_multi_002",
+      "prompt_tokens": 66,
+      "generated_tokens": 160,
+      "top1_token_id": 1925,
+      "top1_logit": 21.75
+    },
+    {
+      "id": "ref_multi_003",
+      "category": "multi_turn",
+      "case_dir": "0036_ref_multi_003",
+      "prompt_tokens": 75,
+      "generated_tokens": 30,
+      "top1_token_id": 105048,
+      "top1_logit": 18.5
+    },
+    {
+      "id": "ref_multi_004",
+      "category": "multi_turn",
+      "case_dir": "0037_ref_multi_004",
+      "prompt_tokens": 65,
+      "generated_tokens": 160,
+      "top1_token_id": 1249,
+      "top1_logit": 22.125
+    },
+    {
+      "id": "ref_multi_005",
+      "category": "multi_turn",
+      "case_dir": "0038_ref_multi_005",
+      "prompt_tokens": 75,
+      "generated_tokens": 160,
+      "top1_token_id": 105048,
+      "top1_logit": 20.25
+    },
+    {
+      "id": "ref_multi_006",
+      "category": "multi_turn",
+      "case_dir": "0039_ref_multi_006",
+      "prompt_tokens": 73,
+      "generated_tokens": 160,
+      "top1_token_id": 95456,
+      "top1_logit": 22.125
+    }
+  ]
+}

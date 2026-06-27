@@ -1,0 +1,5 @@
+<|im_start|>system
+You are concise.<|im_end|>
+<|im_start|>user
+What does sm_87 mean?<|im_end|>
+<|im_start|>assistant

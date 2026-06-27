@@ -1,0 +1,35 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/debug_k_rope.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 1,
+  "is_final_qwen_engine": false,
+  "finite": true,
+  "shape": [
+    1,
+    2,
+    32,
+    128
+  ],
+  "output_dtype": "torch.float16",
+  "topk_indices": [
+    189,
+    829,
+    1597,
+    701,
+    61,
+    957,
+    1085,
+    445
+  ],
+  "topk_values": [
+    287.75,
+    287.5,
+    287.5,
+    287.25,
+    287.25,
+    287.0,
+    286.75,
+    286.5
+  ]
+}

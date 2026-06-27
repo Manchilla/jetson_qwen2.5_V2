@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长解释代码和系统实现。<|im_end|>
+<|im_start|>user
+解释一个 INT4 packed weight 文件中，为什么必须明确高 4bit 和低 4bit 的顺序。<|im_end|>
+<|im_start|>assistant

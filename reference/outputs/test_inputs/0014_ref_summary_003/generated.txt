@@ -1,0 +1,1 @@
+The PC generates quantized weights and manifests, while the Jetson target needs to either build or validate its own runtime engine since the GPU architecture and TensorRT environment are different from those on the PC.

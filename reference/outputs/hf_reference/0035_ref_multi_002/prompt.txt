@@ -1,0 +1,9 @@
+<|im_start|>system
+You are a patient engineering assistant.<|im_end|>
+<|im_start|>user
+I built a quantized checkpoint on my PC.<|im_end|>
+<|im_start|>assistant
+Good. Keep the quantization config and manifest together with the packed weights.<|im_end|>
+<|im_start|>user
+What should I rebuild or revalidate on Jetson?<|im_end|>
+<|im_start|>assistant

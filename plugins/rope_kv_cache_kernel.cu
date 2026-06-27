@@ -1,0 +1,83 @@
+#include "qwen_plugin_kernels.h"
+
+#include <cuda_fp16.h>
+#include <math_constants.h>
+
+namespace {
+
+__device__ void apply_rope_half_pair(half& first, half& second, int position, int pair_idx, int head_dim, float rope_theta) {
+  float inv_freq = powf(rope_theta, -2.0f * static_cast<float>(pair_idx) / static_cast<float>(head_dim));
+  float angle = static_cast<float>(position) * inv_freq;
+  float c = cosf(angle);
+  float s = sinf(angle);
+  float x0 = __half2float(first);
+  float x1 = __half2float(second);
+  first = __float2half(x0 * c - x1 * s);
+  second = __float2half(x0 * s + x1 * c);
+}
+
+__global__ void rope_update_kernel(
+    half* q,
+    half* k,
+    const half* v,
+    half* k_cache,
+    half* v_cache,
+    int q_heads,
+    int kv_heads,
+    int seq_len,
+    int head_dim,
+    int max_seq_len,
+    int past_len,
+    float rope_theta) {
+  int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  int kv_total = kv_heads * seq_len * head_dim;
+  int q_total = q_heads * seq_len * head_dim;
+
+  if (idx < q_total) {
+    int dim = idx % head_dim;
+    int token = (idx / head_dim) % seq_len;
+    int half_dim = head_dim / 2;
+    if (dim < half_dim) {
+      int base = idx;
+      apply_rope_half_pair(q[base], q[base + half_dim], past_len + token, dim, head_dim, rope_theta);
+    }
+  }
+
+  if (idx < kv_total) {
+    int dim = idx % head_dim;
+    int token = (idx / head_dim) % seq_len;
+    int head = (idx / head_dim / seq_len) % kv_heads;
+    int cache_offset = ((head * max_seq_len + (past_len + token)) * head_dim + dim);
+    int half_dim = head_dim / 2;
+    if (dim < half_dim) {
+      int base = idx;
+      apply_rope_half_pair(k[base], k[base + half_dim], past_len + token, dim, head_dim, rope_theta);
+    }
+    k_cache[cache_offset] = k[idx];
+    v_cache[cache_offset] = v[idx];
+  }
+}
+
+}  // namespace
+
+extern "C" cudaError_t qwen_rope_kv_cache_update_fp16(
+    half* q,
+    half* k,
+    const half* v,
+    half* k_cache,
+    half* v_cache,
+    int q_heads,
+    int kv_heads,
+    int seq_len,
+    int head_dim,
+    int max_seq_len,
+    int past_len,
+    float rope_theta,
+    cudaStream_t stream) {
+  int total = (q_heads > kv_heads ? q_heads : kv_heads) * seq_len * head_dim;
+  int threads = 256;
+  int blocks = (total + threads - 1) / threads;
+  rope_update_kernel<<<blocks, threads, 0, stream>>>(
+      q, k, v, k_cache, v_cache, q_heads, kv_heads, seq_len, head_dim, max_seq_len, past_len, rope_theta);
+  return cudaGetLastError();
+}

@@ -1,0 +1,9 @@
+<|im_start|>system
+你是一个耐心的中文技术助手。<|im_end|>
+<|im_start|>user
+我的 AWQ 模型短问题回答正常，但代码解释变差。<|im_end|>
+<|im_start|>assistant
+这可能和校准集覆盖不足或某些 MLP 层误差敏感有关。<|im_end|>
+<|im_start|>user
+我应该怎么改校准集和验证指标？<|im_end|>
+<|im_start|>assistant

@@ -1,0 +1,13 @@
+当遇到模型在PC上reference输出正常但在Jetson上的INT4runtime中logitstop-1不一致的问题时，可以从以下几个方面进行排查：
+
+### 1. Tokenizer配置
+- **检查Tokenizer是否正确加载和配置**：确保tokenizer的配置文件（如vocab.txt）与实际使用的数据集匹配。
+- **验证Tokenization过程**：确认每个token都被正确地映射到相应的ID。
+
+### 2. Position IDs
+- **Position ID计算错误**：确保位置ID是根据正确的序列长度计算的，并且没有遗漏或重复的位置ID。
+- **Padding策略**：确认在训练过程中使用了正确的padding方式，特别是在处理长序列时。
+
+### 3. RoBERTa的Relative Position Embedding (RoPE)
+- **RoPE参数设置**：检查RoPE的参数设置是否正确，特别是`relative_position_bias_table`的大小和初始化方法。
+-

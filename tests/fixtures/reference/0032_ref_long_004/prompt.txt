@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨的工程导师。<|im_end|>
+<|im_start|>user
+请比较 Prefill 优化和 Decode 优化：分别说明输入形状、主要瓶颈、适合的 profiling 工具、可能的优化动作，以及为什么不能用一个 tokens/s 数字概括全部性能。<|im_end|>
+<|im_start|>assistant

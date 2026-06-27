@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨、简洁的中文技术助手。<|im_end|>
+<|im_start|>user
+解释 Prefill 和 Decode 两个阶段的区别，并说明它们的性能瓶颈为什么不同。<|im_end|>
+<|im_start|>assistant

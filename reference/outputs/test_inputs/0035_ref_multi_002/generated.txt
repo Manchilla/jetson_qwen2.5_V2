@@ -1,0 +1,9 @@
+On a Jetson, you would need to rebuild your model using the appropriate framework for inference on the Jetson platform. This typically involves converting your model from one format (e.g., TensorFlow SavedModel) to another that is optimized for inference on the Jetson architecture.
+
+Here’s a general step-by-step process:
+
+1. **Convert Your Model**: Use tools like `tfjs-converter` if you're working with TensorFlow.js models, or use `onnxruntime` if you have an ONNX model. Ensure that the converted model is compatible with the Jetson hardware.
+
+2. **Validate the Model**: After conversion, validate the model by running it through a series of test cases to ensure it performs as expected in terms of accuracy and speed.
+
+3. **Optimize for Jetson**:

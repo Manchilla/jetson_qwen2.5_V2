@@ -1,0 +1,32 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/fp16_pc_engine_layer4_s32.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 4,
+  "is_final_qwen_engine": false,
+  "finite": false,
+  "shape": [
+    1,
+    151936
+  ],
+  "topk_indices": [
+    50650,
+    50649,
+    50648,
+    50647,
+    50646,
+    50645,
+    50644,
+    50643
+  ],
+  "topk_values": [
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN,
+    NaN
+  ]
+}

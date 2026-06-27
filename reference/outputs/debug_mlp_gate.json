@@ -1,0 +1,34 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/debug_mlp_gate.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 1,
+  "is_final_qwen_engine": false,
+  "finite": true,
+  "shape": [
+    1,
+    32,
+    8960
+  ],
+  "output_dtype": "torch.float32",
+  "topk_indices": [
+    125255,
+    6195,
+    117672,
+    125197,
+    117175,
+    125044,
+    3769,
+    121049
+  ],
+  "topk_values": [
+    4.815614700317383,
+    4.595365524291992,
+    4.546796798706055,
+    4.522515773773193,
+    4.50144100189209,
+    4.467918395996094,
+    4.437191963195801,
+    4.419464588165283
+  ]
+}

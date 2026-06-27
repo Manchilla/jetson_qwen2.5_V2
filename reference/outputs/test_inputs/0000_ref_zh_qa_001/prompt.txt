@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨、简洁的中文技术助手。<|im_end|>
+<|im_start|>user
+用三句话解释 KV Cache 为什么能加速自回归解码。<|im_end|>
+<|im_start|>assistant

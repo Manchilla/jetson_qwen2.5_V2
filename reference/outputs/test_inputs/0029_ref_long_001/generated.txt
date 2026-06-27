@@ -1,0 +1,18 @@
+部署 Qwen2.5-1.5B 到 Jetson Orin Nano 并进行基准测试涉及多个步骤，包括环境准备、模型转换、模型加载、性能评估等。以下是详细的工程顺序及每个步骤的产物和验证方法：
+
+### 1. 环境准备
+
+#### 1.1 安装必要的软件包
+确保在 PC 端安装以下软件：
+- Python 3.x
+- PyTorch (PyTorch 1.10 或更高版本)
+- CUDA Toolkit (CUDA 11.8 或更高版本)
+- cuDNN (cuDNN v8 或更高版本)
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-pip
+pip3 install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+```
+
+#### 1.2 准备

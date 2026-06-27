@@ -1,0 +1,14 @@
+{
+  "source_reference_dir": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/reference/outputs/hf_reference_smoke",
+  "cases": [
+    {
+      "id": "ref_zh_qa_001",
+      "category": "zh_qa",
+      "case_dir": "0000_ref_zh_qa_001",
+      "prompt_tokens": 38,
+      "generated_tokens": 4,
+      "top1_token_id": 16,
+      "top1_logit": 21.125
+    }
+  ]
+}

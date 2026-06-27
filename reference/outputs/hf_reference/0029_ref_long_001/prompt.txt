@@ -1,0 +1,5 @@
+<|im_start|>system
+你是一个严谨的工程导师。<|im_end|>
+<|im_start|>user
+假设你要把 Qwen2.5-1.5B 部署到 Jetson Orin Nano。PC 端只有 RTX2060 6GB，用于跑 FP16 reference 和 AWQ 量化。Jetson 端用于构建目标 runtime 和 benchmark。请按工程顺序说明每一步产物和验证方法。<|im_end|>
+<|im_start|>assistant

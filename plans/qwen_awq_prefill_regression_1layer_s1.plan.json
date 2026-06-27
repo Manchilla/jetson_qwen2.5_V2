@@ -1,0 +1,24 @@
+{
+  "mode": "prefill",
+  "engine_kind": "qwen_prefill_awq_dequant",
+  "is_final_qwen_engine": false,
+  "weight_source": "awq_dequant",
+  "weight_quantization": "awq_int4_source_dequantized_to_fp16_constants",
+  "activation_dtype": "fp16",
+  "decode_strategy": "",
+  "seq_len": 1,
+  "batch_size": 1,
+  "num_layers": 1,
+  "total_layers": 28,
+  "inputs": [
+    "input_ids"
+  ],
+  "outputs": [
+    "logits_last"
+  ],
+  "output_hidden": false,
+  "fp16": true,
+  "debug_stage": null,
+  "plan_path": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/qwen_awq_prefill_regression_1layer_s1.plan",
+  "model_dir": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/models/awq_qwen2.5_1.5b"
+}

@@ -1,0 +1,33 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/fp16_pc_engine.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 28,
+  "is_final_qwen_engine": true,
+  "finite": true,
+  "shape": [
+    1,
+    151936
+  ],
+  "output_dtype": "torch.float32",
+  "topk_indices": [
+    31548,
+    11319,
+    88802,
+    1773,
+    104949,
+    100178,
+    9370,
+    107018
+  ],
+  "topk_values": [
+    17.171875,
+    17.171875,
+    17.046875,
+    17.0,
+    16.984375,
+    16.515625,
+    15.734375,
+    15.3515625
+  ]
+}

@@ -1,0 +1,5 @@
+<|im_start|>system
+You summarize engineering notes clearly.<|im_end|>
+<|im_start|>user
+Summarize this engineering note: A PC can generate quantized weights and manifests, but the Jetson target should build or validate its own runtime engine because the GPU architecture and TensorRT environment differ.<|im_end|>
+<|im_start|>assistant

@@ -1,0 +1,9 @@
+When comparing W4A16 (Wide-Residual Network with 16 layers) to W4A4 (Wide-Residual Network with 4 layers), in the context of a small-edge Large Language Model (LLM) deployment, there are several key considerations:
+
+### Advantages of W4A16:
+1. **Complexity**: W4A16 is more complex than W4A4 due to its larger number of parameters.
+2. **Training Time**: Training W4A16 might take longer because it requires more computational resources and time.
+3. **Model Size**: It has more parameters, which can lead to better performance but also higher memory usage.
+
+### Disadvantages of W4A16:
+1. **Overfitting Risk**:

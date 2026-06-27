@@ -1,0 +1,5 @@
+<|im_start|>system
+你擅长把技术材料压缩成结构化摘要。<|im_end|>
+<|im_start|>user
+请把下面内容总结成面试可讲的一段话：AWQ 使用校准数据观察激活分布，保护对输出影响大的通道，同时把 Linear 权重压缩到 4bit。<|im_end|>
+<|im_start|>assistant

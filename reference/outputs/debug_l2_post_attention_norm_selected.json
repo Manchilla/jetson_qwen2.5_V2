@@ -1,0 +1,50 @@
+{
+  "engine": "/home/manchill/my_proj/jeston_qwen_1_5b_V2/plans/debug_l2_post_attention_norm.plan",
+  "case_id": "ref_zh_qa_001",
+  "seq_len": 32,
+  "num_layers": 3,
+  "is_final_qwen_engine": false,
+  "finite": true,
+  "shape": [
+    1,
+    32,
+    1536
+  ],
+  "output_dtype": "torch.float16",
+  "topk_indices": [
+    520,
+    940,
+    19145,
+    22217,
+    26825,
+    6291,
+    16589,
+    40083
+  ],
+  "topk_values": [
+    93.25,
+    57.9375,
+    41.5625,
+    39.5625,
+    38.65625,
+    33.5625,
+    28.890625,
+    28.34375
+  ],
+  "selected_indices": [
+    520,
+    940,
+    609,
+    19145,
+    22217,
+    26825
+  ],
+  "selected_values": [
+    93.25,
+    57.9375,
+    -0.0012035369873046875,
+    41.5625,
+    39.5625,
+    38.65625
+  ]
+}

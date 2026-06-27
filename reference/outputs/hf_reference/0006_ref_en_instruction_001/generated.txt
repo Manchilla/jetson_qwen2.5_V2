@@ -1,0 +1,9 @@
+A TensorRT (Tensor Processing Unit) engine is designed to optimize the execution of deep learning models, particularly those that use Convolutional Neural Networks (CNNs). The optimization process involves several key steps:
+
+1. **Model Optimization**: TensorRT optimizes the model by pruning unnecessary parameters and reducing the number of operations required for inference.
+
+2. **Quantization**: It also quantizes the weights and activations to reduce memory usage and improve performance.
+
+3. **Execution Plan Generation**: TensorRT generates an optimized execution plan based on the hardware capabilities of the target device.
+
+4. **Compilation**: The final step is compiling the optimized code into machine
