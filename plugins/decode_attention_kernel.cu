@@ -21,10 +21,6 @@ __global__ void decode_attention_kernel(
     return;
   }
 
-  extern __shared__ float shared[];
-  float* score = shared;
-  float* reduce = shared + max_seq_len;
-
   int kv_head = q_head / (q_heads / kv_heads);
   int total_len = past_len + 1;
   if (total_len > max_seq_len) {
@@ -32,10 +28,18 @@ __global__ void decode_attention_kernel(
   }
   const float inv_sqrt_d = rsqrtf(static_cast<float>(head_dim));
 
+  extern __shared__ float shared[];
+  float* score = shared;
+  float* q_shared = score + total_len;
+  float* reduce = q_shared + head_dim;
+
+  q_shared[tid] = __half2float(q[q_head * head_dim + tid]);
+  __syncthreads();
+
   for (int pos = 0; pos < total_len; ++pos) {
     float partial = 0.0f;
     for (int dim = tid; dim < head_dim; dim += blockDim.x) {
-      float qv = __half2float(q[q_head * head_dim + dim]);
+      float qv = q_shared[dim];
       int k_offset = (kv_head * max_seq_len + pos) * head_dim + dim;
       float kv = __half2float(k_cache[k_offset]);
       partial += qv * kv;
@@ -110,7 +114,11 @@ extern "C" cudaError_t qwen_decode_attention_fp16(
     cudaStream_t stream) {
   dim3 grid(q_heads);
   dim3 block(head_dim);
-  std::size_t shared_bytes = static_cast<std::size_t>(max_seq_len + head_dim) * sizeof(float);
+  int total_len = past_len + 1;
+  if (total_len > max_seq_len) {
+    total_len = max_seq_len;
+  }
+  std::size_t shared_bytes = static_cast<std::size_t>(total_len + 2 * head_dim) * sizeof(float);
   decode_attention_kernel<<<grid, block, shared_bytes, stream>>>(
       q, k_cache, v_cache, out, q_heads, kv_heads, past_len, head_dim, max_seq_len);
   return cudaGetLastError();
