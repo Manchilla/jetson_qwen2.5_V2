@@ -89,6 +89,8 @@ def main() -> int:
         if not context.set_tensor_address(name, tensor.data_ptr()):
             raise RuntimeError(f"Failed to bind input tensor {name}")
     context.set_tensor_address(output_name, output_tensor.data_ptr())
+    binding_ptrs = {name: tensor.data_ptr() for name, tensor in bindings.items()}
+    output_ptr = output_tensor.data_ptr()
 
     torch.cuda.synchronize()
     benchmark_stream = torch.cuda.Stream()
@@ -112,6 +114,8 @@ def main() -> int:
     benchmark_stream.synchronize()
     total_s = time.perf_counter() - start_total
     latencies_ms = [float(start_events[i].elapsed_time(end_events[i])) for i in range(args.iterations)]
+    bindings_reused = all(tensor.data_ptr() == binding_ptrs[name] for name, tensor in bindings.items())
+    bindings_reused = bindings_reused and output_tensor.data_ptr() == output_ptr
 
     measured_tokens = seq_len if args.kind == "prefill" else 1
     token_s = (measured_tokens * args.iterations) / total_s if total_s > 0 else 0.0
@@ -134,6 +138,7 @@ def main() -> int:
         "tokens_per_second": float(token_s),
         "torch_cuda_peak_allocated_mb": float(torch.cuda.max_memory_allocated() / (1024 * 1024)),
         "engine_size_mb": float(engine_path.stat().st_size / (1024 * 1024)),
+        "bindings_reused": bool(bindings_reused),
     }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     if args.output:
