@@ -90,22 +90,28 @@ def main() -> int:
             raise RuntimeError(f"Failed to bind input tensor {name}")
     context.set_tensor_address(output_name, output_tensor.data_ptr())
 
-    stream = torch.cuda.current_stream().cuda_stream
-    torch.cuda.reset_peak_memory_stats()
-    for _ in range(args.warmup):
-        if not context.execute_async_v3(stream):
-            raise RuntimeError("TensorRT warmup execute_async_v3 returned false")
     torch.cuda.synchronize()
+    benchmark_stream = torch.cuda.Stream()
+    stream_ptr = benchmark_stream.cuda_stream
+    torch.cuda.reset_peak_memory_stats()
+    with torch.cuda.stream(benchmark_stream):
+        for _ in range(args.warmup):
+            if not context.execute_async_v3(stream_ptr):
+                raise RuntimeError("TensorRT warmup execute_async_v3 returned false")
+    benchmark_stream.synchronize()
 
-    latencies_ms: list[float] = []
+    start_events = [torch.cuda.Event(enable_timing=True) for _ in range(args.iterations)]
+    end_events = [torch.cuda.Event(enable_timing=True) for _ in range(args.iterations)]
     start_total = time.perf_counter()
-    for _ in range(args.iterations):
-        start = time.perf_counter()
-        if not context.execute_async_v3(stream):
-            raise RuntimeError("TensorRT execute_async_v3 returned false")
-        torch.cuda.synchronize()
-        latencies_ms.append((time.perf_counter() - start) * 1000.0)
+    with torch.cuda.stream(benchmark_stream):
+        for i in range(args.iterations):
+            start_events[i].record(benchmark_stream)
+            if not context.execute_async_v3(stream_ptr):
+                raise RuntimeError("TensorRT execute_async_v3 returned false")
+            end_events[i].record(benchmark_stream)
+    benchmark_stream.synchronize()
     total_s = time.perf_counter() - start_total
+    latencies_ms = [float(start_events[i].elapsed_time(end_events[i])) for i in range(args.iterations)]
 
     measured_tokens = seq_len if args.kind == "prefill" else 1
     token_s = (measured_tokens * args.iterations) / total_s if total_s > 0 else 0.0
