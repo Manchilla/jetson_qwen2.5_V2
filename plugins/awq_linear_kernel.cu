@@ -84,23 +84,38 @@ __global__ void awq_linear_w4a16_gemv_pack8_kernel(
   int pack_col = blockIdx.x;
   int base_out_col = pack_col * kPackCols;
   float thread_acc[kPackCols] = {};
+  __shared__ std::int32_t shared_z;
+  __shared__ float shared_scales[kPackCols];
 
-  for (int in_col = threadIdx.x; in_col < in_features; in_col += blockDim.x) {
-    int group = in_col / group_size;
-    std::int32_t packed_w = qweight[in_col * out_packed + pack_col];
-    std::int32_t packed_z = qzeros[group * out_packed + pack_col];
-    float xv = __half2float(x[in_col]);
+  for (int group_start = 0; group_start < in_features; group_start += blockDim.x) {
+    int group = group_start / group_size;
+    if (threadIdx.x == 0) {
+      shared_z = qzeros[group * out_packed + pack_col];
+    }
+    if (threadIdx.x < kPackCols) {
+      int out_col = base_out_col + threadIdx.x;
+      shared_scales[threadIdx.x] =
+          out_col < out_features ? __half2float(scales[group * out_features + out_col]) : 0.0f;
+    }
+    __syncthreads();
+
+    int in_col = group_start + threadIdx.x;
+    if (in_col < in_features) {
+      std::int32_t packed_w = qweight[in_col * out_packed + pack_col];
+      float xv = __half2float(x[in_col]);
 #pragma unroll
-    for (int lane = 0; lane < kPackCols; ++lane) {
-      int out_col = base_out_col + lane;
-      if (out_col < out_features) {
-        int nibble = awq_nibble_for_logical_col(lane);
-        int w = unpack_int4(packed_w, nibble);
-        int z = unpack_int4(packed_z, nibble);
-        float scale = __half2float(scales[group * out_features + out_col]);
-        thread_acc[lane] += xv * (static_cast<float>(w - z) * scale);
+      for (int lane = 0; lane < kPackCols; ++lane) {
+        int out_col = base_out_col + lane;
+        if (out_col < out_features) {
+          int nibble = awq_nibble_for_logical_col(lane);
+          int w = unpack_int4(packed_w, nibble);
+          int z = unpack_int4(shared_z, nibble);
+          float scale = shared_scales[lane];
+          thread_acc[lane] += xv * (static_cast<float>(w - z) * scale);
+        }
       }
     }
+    __syncthreads();
   }
 
   extern __shared__ float partial_sums[];
@@ -156,7 +171,7 @@ extern "C" cudaError_t qwen_awq_linear_w4a16_fp16(
     int group_size,
     cudaStream_t stream) {
   int out_packed = (out_features + 7) / 8;
-  if (rows == 1) {
+  if (rows == 1 && group_size == 128) {
     dim3 block(128);
     dim3 grid(out_packed);
     std::size_t shared_bytes = 8 * block.x * sizeof(float);
