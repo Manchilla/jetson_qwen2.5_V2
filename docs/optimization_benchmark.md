@@ -22,3 +22,4 @@ Configuration:
 | Step | Commit | Optimization | Prefill tok/s | Decode tok/s | Prefill peak RAM | Decode peak RAM | Decode engine MB | Notes |
 |---|---|---|---:|---:|---|---|---:|---|
 | 0 | `1692979` | Baseline split RoPEKV + DecodeAttention plugins | 14.907301566187916 | 3.734990044521198 | 4319/7620 MB | 4107/7620 MB | 1541.3054084777832 | Current verified stage-13 state |
+| 1 | `22f5938` | AWQLinearPlugin decode GEMV, one output column per block | 14.90355986347245 | 3.665004476746727 | 4317/7620 MB | 4203/7620 MB | 1541.3054084777832 | Regressed decode; next iteration should reduce GEMV launch/block overhead |
