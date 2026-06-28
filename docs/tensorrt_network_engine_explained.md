@@ -187,6 +187,56 @@ x
 next x
 ```
 
+### 5.1 decoder layer 结构到工程代码的逐项映射
+
+这张结构图在工程里主要由 `engine/qwen_layer_builder.py` 的 `QwenLayerBuilder.decoder_layer()` 拼出来，外层由 `engine/network_builder.py` 的 `build_network()` 循环调用：
+
+```python
+for layer_idx in range(build_layers):
+    x = layers.decoder_layer(...)
+```
+
+也就是说，每一层的 `next x` 会回到 `network_builder.py` 的循环变量 `x`，作为下一层 decoder 的输入。全部 decoder 层结束后，再进入 `QwenLayerBuilder.final_logits()`，做最终 RMSNorm、取最后一个 token hidden state，并用 tied embedding 计算 `logits_last`。
+
+| 结构节点 | 工程中的主要位置 | TensorRT 层或 plugin | 说明 |
+| --- | --- | --- | --- |
+| `x` | `engine/network_builder.py::build_network()` | `network.add_gather` + `Shuffle` | `input_ids` 先从 embedding constant 中 gather 出 `[B, S, H]`，再 reshape/命名为 `embedding_out`，作为第 0 层 decoder 的 `x`。后续每层返回的 `x` 会继续传给下一层。 |
+| 第一处 `RMSNorm` | `engine/qwen_layer_builder.py::decoder_layer()` 调用 `self.rmsnorm(x, "...input_layernorm.weight")` | Cast、ElementWise、Reduce、Unary、Constant | `rmsnorm()` 内部把残差流提升到 FP32 做平方、均值、加 eps、sqrt、reciprocal，再乘 RMSNorm 权重，最后 cast 回 FP16。这里对应 attention 前的 `input_layernorm`。 |
+| `q_proj / k_proj / v_proj` | `decoder_layer()` 调用 `self.linear(norm, "...q_proj/k_proj/v_proj", ...)` | `AWQLinearPlugin` 或 TensorRT `MatrixMultiply` | 当 `weight_source="awq_plugin"` 时，`linear()` 会进入 `awq_linear_plugin()`，通过 `network.add_plugin_v2([x], plugin)` 把 Q/K/V 投影作为 AWQ INT4 权重、FP16 activation 的插件层放进 network。非 plugin 路径则是 FP16/dequant 权重 constant 加 `MatrixMultiply`。 |
+| head 拆分 | `decoder_layer()` 调用 `split_heads()` | `Shuffle` + `Transpose` | Q 被 reshape 为 `[B, num_attention_heads, S, head_dim]`，K/V 被 reshape 为 `[B, num_key_value_heads, S, head_dim]`。Qwen2.5 是 GQA，Q head 数通常大于 KV head 数。 |
+| `attention` prefill 路径 | `decoder_layer()` 的非 decode 分支：`apply_rope(q/k)` 后调用 `attention()` -> `full_attention()` | RoPE `MatrixMultiply`、`Einsum`、causal mask、`Softmax`、`Einsum` | prefill engine 一次处理完整 prompt，`seq_len=256`。RoPE 用预生成 rotary matrix 做矩阵乘，attention score 用 `bhqd,bhkd->bhqk`，再加 causal mask、softmax，最后和 V 做 `bhqk,bhkd->bhqd`。 |
+| `attention` decode 路径 | `decoder_layer()` 的 decode 分支调用 `kv_cache_attention()` | `RoPEKVCacheUpdatePlugin` + `DecodeAttentionPlugin` | decode engine 固定 `seq_len=1`。`RoPEKVCacheUpdatePlugin` 对当前 token 的 Q/K 做 RoPE，并把 K/V 写入外部 KV cache；`DecodeAttentionPlugin` 读取 `k_cache/v_cache`，完成单 token query 对历史上下文的 attention。 |
+| `o_proj` | `decoder_layer()` 调用 `self.linear(attn, "...o_proj", ...)` | `AWQLinearPlugin` 或 `MatrixMultiply` | attention 输出先 `merge_heads()` 回 `[B, S, H]`，再经过 `self_attn.o_proj`。AWQ plugin 模式下，`o_proj` 也在 engine 中是一个 `AWQLinearPlugin` 层。 |
+| 第一处 `residual add` | `decoder_layer()` 中 `self.elementwise(residual, attn, SUM, ...)` | TensorRT `ElementWise SUM` + Cast | 对应 attention block 的残差连接：`x = residual + o_proj(attention)`，随后 cast 到 FP16，作为 MLP 前的输入。 |
+| 第二处 `RMSNorm` | `decoder_layer()` 调用 `self.rmsnorm(x, "...post_attention_layernorm.weight")` | Cast、ElementWise、Reduce、Unary、Constant | 对应 MLP 前的 `post_attention_layernorm`，实现方式与第一处 RMSNorm 相同，只是权重 key 不同。 |
+| `gate_proj / up_proj` | `decoder_layer()` 调用 `self.linear(norm, "...gate_proj/up_proj", ...)` | `AWQLinearPlugin` 或 `MatrixMultiply` | Qwen MLP 使用 SwiGLU 结构，`gate_proj` 和 `up_proj` 是两条并行 Linear。AWQ plugin 模式下，这两条投影都会作为 `AWQLinearPlugin` 层进入 engine。 |
+| `SiLU + elementwise multiply` | `decoder_layer()` 调用 `self.silu(gate)`，再 `self.elementwise(gate_act, up, PROD, ...)` | `Activation SIGMOID` + `ElementWise PROD` | `silu()` 按 `x * sigmoid(x)` 搭子图：先对 gate 做 sigmoid，再与 gate 原值相乘得到 SiLU；随后再与 `up_proj` 输出逐元素相乘，形成 SwiGLU hidden。 |
+| `down_proj` | `decoder_layer()` 调用 `self.linear(hidden, "...down_proj", ...)` | `AWQLinearPlugin` 或 `MatrixMultiply` | MLP hidden 被投回 hidden size。AWQ plugin 模式下，`down_proj` 也是 engine 中的 `AWQLinearPlugin` 层。 |
+| 第二处 `residual add` | `decoder_layer()` 中 `self.elementwise(residual, down, SUM, ...)` | TensorRT `ElementWise SUM` + Cast | 对应 MLP block 的残差连接：`x = residual + down_proj(...)`，返回值就是结构图里的 `next x`。 |
+
+把 `decoder_layer()` 简化成伪代码就是：
+
+```python
+residual = x
+norm = rmsnorm(x, input_layernorm)
+q, k, v = linear(norm, q_proj), linear(norm, k_proj), linear(norm, v_proj)
+q, k, v = split_heads(q), split_heads(k), split_heads(v)
+attn = decode_kv_cache_attention(q, k, v) or prefill_full_attention(apply_rope(q), apply_rope(k), v)
+attn = linear(attn, o_proj)
+x = residual + attn
+
+residual = x
+norm = rmsnorm(x, post_attention_layernorm)
+gate = linear(norm, gate_proj)
+up = linear(norm, up_proj)
+hidden = silu(gate) * up
+down = linear(hidden, down_proj)
+x = residual + down
+return x
+```
+
+需要特别区分的是，`AWQLinearPlugin` 出现在所有 Linear 投影位置，包括 Q/K/V/O 和 MLP 的 gate/up/down；`RoPEKVCacheUpdatePlugin` 与 `DecodeAttentionPlugin` 只出现在 decode engine 的 attention 路径中。prefill engine 的 attention 仍主要由 TensorRT 原生层组成，但 Linear 投影同样可以是 `AWQLinearPlugin`。
+
 其中 Linear 投影包括：
 
 - `self_attn.q_proj`
