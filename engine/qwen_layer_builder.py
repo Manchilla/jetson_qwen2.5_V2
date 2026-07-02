@@ -412,7 +412,6 @@ class QwenLayerBuilder:
             inputs.append(past_len)
         layer = self.network.add_plugin_v2(inputs, plugin)
         layer.name = self._name(f"{name}_decode_attention")
-        layer.precision = self.trt.float16
         layer.set_output_type(0, self.trt.float16)
         return self.merge_heads(layer.get_output(0), "attn")
 
@@ -445,7 +444,6 @@ class QwenLayerBuilder:
             inputs.append(past_len)
         layer = self.network.add_plugin_v2(inputs, plugin)
         layer.name = self._name(f"{name}_rope_kv_cache_update")
-        layer.precision = self.trt.float16
         layer.set_output_type(0, self.trt.float16)
         layer.set_output_type(1, self.trt.float16)
         return layer.get_output(0), layer.get_output(1)
