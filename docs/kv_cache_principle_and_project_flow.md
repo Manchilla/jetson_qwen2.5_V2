@@ -286,24 +286,193 @@ layer27_v_prompt
 
 ## 6. 路线 2：prefill 直接写外部 KV Cache
 
-路线 2 是把现有的 `RoPEKVCacheUpdatePlugin` 扩展到 prefill 路径：prefill engine 接收每层外部 `k_cache/v_cache` binding，在每层算出 K/V 后，直接把整段 prompt K/V 写到 runtime 管理的 cache 中。
+先澄清一个容易混淆的点：**当前代码中的 `RoPEKVCacheUpdatePlugin` 确实只在 decode 阶段使用，当前 prefill 阶段不会调用它，也不会写 KV Cache。**
 
-概念上，prefill 每层会变成：
+当前调用链是：
+
+```text
+decoder_layer(mode="decode")
+  -> kv_cache_attention()
+     -> rope_kv_cache_update_plugin()
+        -> RoPEKVCacheUpdatePlugin
+```
+
+对应代码在 `engine/qwen_layer_builder.py`：
+
+```python
+if mode == "decode":
+    attn = self.kv_cache_attention(q, k, v, k_cache, v_cache, f"layer{layer_idx}")
+else:
+    q = self.apply_rope(q, f"layer{layer_idx}_q")
+    k = self.apply_rope(k, f"layer{layer_idx}_k")
+    attn = self.attention(q, k, v, mode, debug_stage=attn_debug)
+```
+
+所以路线 2 不是说“现有 prefill 已经通过这个 plugin 保存 KV Cache”，而是说：**把当前 decode 已经使用的 KV cache 写入机制扩展到 prefill 路径，让 prefill 也能把 prompt K/V 写进 runtime 管理的外部 cache。**
+
+为什么这个方向可行？因为现有实现里有两层：
+
+1. TensorRT plugin 包装层：`plugins/rope_kv_cache_plugin.cpp`
+2. 底层 CUDA kernel：`plugins/rope_kv_cache_kernel.cu`
+
+当前 plugin 包装层在 `enqueue()` 里把 `seq_len` 硬编码成 `1`：
+
+```cpp
+qwen_rope_kv_cache_update_fp16(
+    ...,
+    1,
+    head_dim_,
+    max_seq_len_,
+    past_len_,
+    rope_theta_,
+    stream);
+```
+
+这正好匹配 decode-only：每次 decode 只处理一个新 token。
+
+但是底层 CUDA kernel 本身不是只能处理一个 token，它的函数签名已经包含 `seq_len`：
+
+```cpp
+cudaError_t qwen_rope_kv_cache_update_fp16(
+    const half* q,
+    const half* k,
+    const half* v,
+    half* q_out,
+    half* k_cache,
+    half* v_cache,
+    int q_heads,
+    int kv_heads,
+    int seq_len,
+    int head_dim,
+    int max_seq_len,
+    int past_len,
+    float rope_theta,
+    cudaStream_t stream);
+```
+
+kernel 内部也按 `token` 计算 cache 写入位置：
+
+```cpp
+int token = (idx / head_dim) % seq_len;
+int cache_offset = ((head * max_seq_len + (past_len + token)) * head_dim + dim);
+k_cache[cache_offset] = rope(k[token, head, dim]);
+v_cache[cache_offset] = v[token, head, dim];
+```
+
+这意味着，如果把 plugin 包装层从“固定 `seq_len=1`”改成“读取输入 tensor 的实际 `seq_len`”，并在 prefill network 中给它传入 prompt 的 Q/K/V，那么它就可以一次写入整段 prompt 的 K/V。
+
+因此路线 2 的含义更准确地说是：
+
+```text
+复用 RoPEKVCacheUpdatePlugin 的设计和底层 kernel，
+但扩展它的 TensorRT 包装层和 network 接入点，
+让它既能服务 decode 的单 token 写入，
+也能服务 prefill 的整段 prompt 写入。
+```
+
+概念上，prefill 每层会从当前这样：
 
 ```text
 q_proj/k_proj/v_proj
 split_heads
-RoPEKVCacheUpdatePlugin(seq_len=prompt_len, past_len=0)
-full_attention
+apply_rope(q)
+apply_rope(k)
+full_attention(q_rope, k_rope, v)
 ```
 
-其中 plugin 做：
+变成类似这样：
+
+```text
+q_proj/k_proj/v_proj
+split_heads
+RoPEKVCacheUpdatePlugin(seq_len=prompt_len, past_len=0, k_cache, v_cache)
+full_attention(...)
+```
+
+其中 plugin 对 prompt 中每个 token 做：
 
 ```text
 for token in prompt_len:
+  q_rope[token] = rope(q[token])
   k_cache[layer, token] = rope(k[token])
   v_cache[layer, token] = v[token]
 ```
+
+注意，prefill full attention 本身仍然需要当前层的 `q_rope/k_rope/v` 来计算 prompt 内部的 causal attention。因此真正改代码时有两种接法：
+
+### 6.1 简单接法：plugin 负责写 cache，prefill attention 仍走当前 full_attention
+
+这个接法最小化改动：
+
+```text
+q_rope_for_cache = RoPEKVCacheUpdatePlugin(q, k, v, k_cache, v_cache)
+q_rope = q_rope_for_cache
+k_rope = apply_rope(k)
+attn = full_attention(q_rope, k_rope, v)
+```
+
+这样做的特点是：
+
+- plugin 的输出 `q_rope` 被后续 attention 使用，因此 TensorRT 一定会执行这个 plugin。
+- plugin 同时把 `rope(k)` 和 `v` 写入外部 cache。
+- `k_rope` 仍然由当前 `apply_rope(k)` 生成，所以 K 的 RoPE 会算两次：一次写 cache，一次服务 full attention。
+- 优点是容易接入，语义清楚，适合先打通端到端正确性。
+
+### 6.2 更优接法：扩展 plugin 输出，让它同时输出 `q_rope` 和 `k_rope`
+
+为了避免重复计算 K RoPE，可以把 `RoPEKVCacheUpdatePlugin` 从当前 1 个输出扩展为 2 个输出：
+
+```text
+outputs[0] = q_rope
+outputs[1] = k_rope
+side effect: k_cache[...] = k_rope
+side effect: v_cache[...] = v
+```
+
+prefill attention 就可以直接使用：
+
+```text
+attn = full_attention(q_rope, k_rope, v)
+```
+
+这个方案性能更好，但要改更多内容：
+
+- `RoPEKVCacheUpdatePlugin::getNbOutputs()` 从 1 改成 2。
+- `getOutputDimensions()` 支持 Q/K 两个输出形状。
+- CUDA kernel 增加 `k_out` 写出，或让 output 直接绑定到合适 buffer。
+- `qwen_layer_builder.py` 根据 mode 拿到两个输出并接入 full attention。
+
+所以路线 2 不是“prefill 调一下当前 plugin 就结束”，而是一个明确的工程改造方向。
+
+### 6.3 prefill engine 还需要新增 cache binding
+
+当前 `network_builder.py` 只在 `mode == "decode"` 时创建 cache input：
+
+```python
+if mode == "decode":
+    for layer_idx in range(build_layers):
+        k_cache = network.add_input(...)
+        v_cache = network.add_input(...)
+```
+
+如果要让 prefill plugin 写外部 KV Cache，prefill engine 也必须接收每层 cache binding：
+
+```text
+prefill inputs:
+  input_ids
+  layer0_k_cache
+  layer0_v_cache
+  ...
+  layer27_k_cache
+  layer27_v_cache
+```
+
+这和路线 1 的区别在于：
+
+- 路线 1：prefill 把 K/V 作为 engine output 交给 runtime。
+- 路线 2：runtime 先把 cache buffer 作为 engine input binding 传给 prefill，prefill 内部 plugin 直接写入这些 buffer。
+
+虽然 TensorRT 语义上这些 cache 是 input tensor，但 plugin 通过 raw pointer 对它们做原地写入。当前 decode 插件已经采用了这个模式：`RoPEKVCacheUpdatePlugin` 接收 `k_cache/v_cache` 作为 inputs，然后在 CUDA kernel 中写它们。
 
 路线 2 的优点：
 
@@ -315,6 +484,7 @@ for token in prompt_len:
 
 路线 2 当前还需要补的点：
 
+- `RoPEKVCacheUpdatePlugin` 当前只在 decode 分支接入；prefill 分支需要新增调用点。
 - `RoPEKVCacheUpdatePlugin::enqueue()` 目前把 `seq_len` 硬编码成 `1`：
 
 ```cpp
@@ -326,6 +496,7 @@ prefill 要支持 prompt 写入，需要让 plugin 从 input shape 或 plugin fi
 - `qwen_layer_builder.py` 目前只在 decode 分支调用 `kv_cache_attention()`，prefill 分支没有把 cache binding 传进去。
 - `network_builder.py` 目前只在 `mode == "decode"` 创建 cache input binding，prefill 没有创建。
 - runtime 当前只是分配 cache，还没有真正执行 TensorRT prefill/decode，也没有把每层 binding 指向对应的 cache slice。
+- 如果采用简单接法，会重复计算一次 K RoPE；如果采用更优接法，需要扩展 plugin 输出 `k_rope`。
 
 所以路线 2 更像是在当前 decode plugin 体系上补齐 prefill cache 写入；路线 1 则需要新增一套 prefill output 协议。
 
