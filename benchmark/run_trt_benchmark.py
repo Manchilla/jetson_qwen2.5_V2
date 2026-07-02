@@ -86,7 +86,10 @@ def main() -> int:
             continue
         shape = tuple(context.get_tensor_shape(name))
         dtype = torch_dtype_for_trt(trt, engine.get_tensor_dtype(name))
-        bindings[name] = torch.zeros(shape, device="cuda", dtype=dtype)
+        if name == "past_len":
+            bindings[name] = torch.tensor([max(0, context_tokens - 1)], device="cuda", dtype=dtype)
+        else:
+            bindings[name] = torch.zeros(shape, device="cuda", dtype=dtype)
 
     output_shape = tuple(context.get_tensor_shape(output_name))
     if any(dim < 0 for dim in output_shape):

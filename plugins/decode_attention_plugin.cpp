@@ -65,7 +65,7 @@ class DecodeAttentionPlugin final : public IPluginV2DynamicExt {
   DimsExprs getOutputDimensions(
       int32_t outputIndex, DimsExprs const* inputs, int32_t nbInputs, IExprBuilder& exprBuilder) noexcept override {
     (void) exprBuilder;
-    if (outputIndex != 0 || nbInputs != 3) {
+    if (outputIndex != 0 || (nbInputs != 3 && nbInputs != 4)) {
       return DimsExprs{};
     }
     return inputs[0];
@@ -73,8 +73,11 @@ class DecodeAttentionPlugin final : public IPluginV2DynamicExt {
 
   bool supportsFormatCombination(
       int32_t pos, PluginTensorDesc const* inOut, int32_t nbInputs, int32_t nbOutputs) noexcept override {
-    if (nbInputs != 3 || nbOutputs != 1 || pos < 0 || pos > 3) {
+    if ((nbInputs != 3 && nbInputs != 4) || nbOutputs != 1 || pos < 0 || pos >= nbInputs + nbOutputs) {
       return false;
+    }
+    if (nbInputs == 4 && pos == 3) {
+      return inOut[pos].format == TensorFormat::kLINEAR && inOut[pos].type == DataType::kINT32;
     }
     return inOut[pos].format == TensorFormat::kLINEAR && inOut[pos].type == DataType::kHALF;
   }
@@ -113,6 +116,9 @@ class DecodeAttentionPlugin final : public IPluginV2DynamicExt {
         static_cast<const half*>(inputs[1]),
         static_cast<const half*>(inputs[2]),
         static_cast<half*>(outputs[0]),
+        inputDesc != nullptr && inputDesc[0].dims.nbDims >= 3 && inputDesc[0].dims.d[2] == 1 && inputs[3] != nullptr
+            ? static_cast<const int*>(inputs[3])
+            : nullptr,
         q_heads_,
         kv_heads_,
         past_len_,

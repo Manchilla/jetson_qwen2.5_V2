@@ -62,21 +62,24 @@ class RoPEKVCacheUpdatePlugin final : public IPluginV2DynamicExt {
     read_bytes(ptr, rope_theta_);
   }
 
-  int32_t getNbOutputs() const noexcept override { return 1; }
+  int32_t getNbOutputs() const noexcept override { return 2; }
 
   DimsExprs getOutputDimensions(
       int32_t outputIndex, DimsExprs const* inputs, int32_t nbInputs, IExprBuilder& exprBuilder) noexcept override {
     (void) exprBuilder;
-    if (outputIndex != 0 || nbInputs != 5) {
+    if ((nbInputs != 5 && nbInputs != 6) || outputIndex < 0 || outputIndex > 1) {
       return DimsExprs{};
     }
-    return inputs[0];
+    return outputIndex == 0 ? inputs[0] : inputs[1];
   }
 
   bool supportsFormatCombination(
       int32_t pos, PluginTensorDesc const* inOut, int32_t nbInputs, int32_t nbOutputs) noexcept override {
-    if (nbInputs != 5 || nbOutputs != 1 || pos < 0 || pos > 5) {
+    if ((nbInputs != 5 && nbInputs != 6) || nbOutputs != 2 || pos < 0 || pos >= nbInputs + nbOutputs) {
       return false;
+    }
+    if (nbInputs == 6 && pos == 5) {
+      return inOut[pos].format == TensorFormat::kLINEAR && inOut[pos].type == DataType::kINT32;
     }
     return inOut[pos].format == TensorFormat::kLINEAR && inOut[pos].type == DataType::kHALF;
   }
@@ -115,11 +118,17 @@ class RoPEKVCacheUpdatePlugin final : public IPluginV2DynamicExt {
         static_cast<const half*>(inputs[1]),
         static_cast<const half*>(inputs[2]),
         static_cast<half*>(outputs[0]),
+        static_cast<half*>(outputs[1]),
         const_cast<half*>(static_cast<const half*>(inputs[3])),
         const_cast<half*>(static_cast<const half*>(inputs[4])),
+        inputDesc != nullptr && inputDesc[0].dims.nbDims >= 3 && inputDesc[0].dims.d[2] > 1
+            ? nullptr
+            : (inputDesc != nullptr && inputDesc[0].dims.nbDims >= 3 && inputDesc[0].dims.d[2] == 1 && inputs[5] != nullptr
+                   ? static_cast<const int*>(inputs[5])
+                   : nullptr),
         q_heads_,
         kv_heads_,
-        1,
+        inputDesc != nullptr && inputDesc[0].dims.nbDims >= 3 ? inputDesc[0].dims.d[2] : 1,
         head_dim_,
         max_seq_len_,
         past_len_,

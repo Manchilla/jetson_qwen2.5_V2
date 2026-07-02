@@ -21,18 +21,21 @@ __global__ void rope_update_kernel(
     const half* k,
     const half* v,
     half* q_out,
+    half* k_out,
     half* k_cache,
     half* v_cache,
+    const int* past_len_ptr,
     int q_heads,
     int kv_heads,
     int seq_len,
     int head_dim,
     int max_seq_len,
-    int past_len,
+    int static_past_len,
     float rope_theta) {
   int idx = blockIdx.x * blockDim.x + threadIdx.x;
   int kv_total = kv_heads * seq_len * head_dim;
   int q_total = q_heads * seq_len * head_dim;
+  int past_len = past_len_ptr != nullptr ? *past_len_ptr : static_past_len;
 
   if (idx < q_total) {
     int dim = idx % head_dim;
@@ -59,6 +62,10 @@ __global__ void rope_update_kernel(
       half first = k[base];
       half second = k[base + half_dim];
       apply_rope_half_pair(first, second, past_len + token, dim, head_dim, rope_theta);
+      if (k_out != nullptr) {
+        k_out[base] = first;
+        k_out[base + half_dim] = second;
+      }
       k_cache[cache_offset] = first;
       k_cache[cache_offset + half_dim] = second;
     }
@@ -73,20 +80,36 @@ extern "C" cudaError_t qwen_rope_kv_cache_update_fp16(
     const half* k,
     const half* v,
     half* q_out,
+    half* k_out,
     half* k_cache,
     half* v_cache,
+    const int* past_len,
     int q_heads,
     int kv_heads,
     int seq_len,
     int head_dim,
     int max_seq_len,
-    int past_len,
+    int static_past_len,
     float rope_theta,
     cudaStream_t stream) {
   int total = (q_heads > kv_heads ? q_heads : kv_heads) * seq_len * head_dim;
   int threads = 256;
   int blocks = (total + threads - 1) / threads;
   rope_update_kernel<<<blocks, threads, 0, stream>>>(
-      q, k, v, q_out, k_cache, v_cache, q_heads, kv_heads, seq_len, head_dim, max_seq_len, past_len, rope_theta);
+      q,
+      k,
+      v,
+      q_out,
+      k_out,
+      k_cache,
+      v_cache,
+      past_len,
+      q_heads,
+      kv_heads,
+      seq_len,
+      head_dim,
+      max_seq_len,
+      static_past_len,
+      rope_theta);
   return cudaGetLastError();
 }

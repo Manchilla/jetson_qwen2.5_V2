@@ -10,9 +10,10 @@ __global__ void decode_attention_kernel(
     const half* k_cache,
     const half* v_cache,
     half* out,
+    const int* past_len_ptr,
     int q_heads,
     int kv_heads,
-    int past_len,
+    int static_past_len,
     int head_dim,
     int max_seq_len) {
   int q_head = blockIdx.x;
@@ -22,6 +23,7 @@ __global__ void decode_attention_kernel(
   }
 
   int kv_head = q_head / (q_heads / kv_heads);
+  int past_len = past_len_ptr != nullptr ? *past_len_ptr : static_past_len;
   int total_len = past_len + 1;
   if (total_len > max_seq_len) {
     total_len = max_seq_len;
@@ -106,20 +108,17 @@ extern "C" cudaError_t qwen_decode_attention_fp16(
     const half* k_cache,
     const half* v_cache,
     half* out,
+    const int* past_len,
     int q_heads,
     int kv_heads,
-    int past_len,
+    int static_past_len,
     int head_dim,
     int max_seq_len,
     cudaStream_t stream) {
   dim3 grid(q_heads);
   dim3 block(head_dim);
-  int total_len = past_len + 1;
-  if (total_len > max_seq_len) {
-    total_len = max_seq_len;
-  }
-  std::size_t shared_bytes = static_cast<std::size_t>(total_len + 2 * head_dim) * sizeof(float);
+  std::size_t shared_bytes = static_cast<std::size_t>(max_seq_len + 2 * head_dim) * sizeof(float);
   decode_attention_kernel<<<grid, block, shared_bytes, stream>>>(
-      q, k_cache, v_cache, out, q_heads, kv_heads, past_len, head_dim, max_seq_len);
+      q, k_cache, v_cache, out, past_len, q_heads, kv_heads, static_past_len, head_dim, max_seq_len);
   return cudaGetLastError();
 }

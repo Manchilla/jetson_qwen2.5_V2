@@ -13,6 +13,18 @@ std::size_t KVCacheManager::bytes_per_cache() const {
   return static_cast<std::size_t>(layers_) * batch_ * kv_heads_ * max_seq_len_ * head_dim_ * sizeof(half);
 }
 
+std::size_t KVCacheManager::bytes_per_layer() const {
+  return static_cast<std::size_t>(batch_) * kv_heads_ * max_seq_len_ * head_dim_ * sizeof(half);
+}
+
+void* KVCacheManager::layer_k_cache(int layer_idx) const {
+  return static_cast<char*>(k_cache_) + static_cast<std::size_t>(layer_idx) * bytes_per_layer();
+}
+
+void* KVCacheManager::layer_v_cache(int layer_idx) const {
+  return static_cast<char*>(v_cache_) + static_cast<std::size_t>(layer_idx) * bytes_per_layer();
+}
+
 bool KVCacheManager::allocate() {
   release();
   current_len_ = 0;

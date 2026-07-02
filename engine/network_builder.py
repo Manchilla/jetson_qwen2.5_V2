@@ -16,7 +16,7 @@ def build_network(
     network: Any,
     config: Any,
     *,
-    mode: str,
+    mode: str,                   #构建模式是 fp16、prefill 、decode
     model_config: dict[str, Any],
     model_dir: str | Path,
     seq_len: int,
@@ -39,6 +39,7 @@ def build_network(
     if weight_source not in {"fp16", "awq_dequant", "awq_plugin"}:
         raise ValueError(f"Unsupported weight_source: {weight_source}")
 
+    #1.-------------------------------给参数赋值---------------------------------------------
     batch_size = int(model_config.get("batch_size", 1))
     hidden_size = int(model_config["hidden_size"])
     max_seq_len = int(model_config.get("max_seq_len", 1024))
@@ -62,28 +63,47 @@ def build_network(
         vocab_size=int(model_config["vocab_size"]),
         rope_theta=float(model_config["rope_theta"]),
     )
-    if weight_source == "awq_dequant":
+
+    #2.--------------------------选择权重加载器-------------------------------------------------
+    if weight_source == "awq_dequant":                 
         weights = AWQDequantFP16WeightLoader(model_dir)
     elif weight_source == "awq_plugin":
         weights = AWQPluginWeightLoader(model_dir)
     else:
         weights = FP16WeightLoader(model_dir)
-    layers = QwenLayerBuilder(trt, network, weights, dims, decode_past_len=decode_past_len)
 
+    #3.-----------------------------创建层构建器--------------------------------------------------------
+    layers = QwenLayerBuilder(trt, network, weights, dims, decode_past_len=decode_past_len)  
+
+    '''变量：input_ids（ITensor 指针）
+       形状：[B, L] 二维
+       数据类型：int32
+       存储内容：每一个元素是 token 在词表里的行索引 0 ≤ id < V
+       示例：B=2, L=3 → [[10, 25, 0], [123, 6, 99]]'''
     input_ids = network.add_input("input_ids", trt.int32, (batch_size, seq_len))
     if input_ids is None:
         raise RuntimeError("Failed to add input_ids")
-
+    
+    #读取 Embedding 权重矩阵，标准 LLM 权重排布为 [vocab_size, hidden_size]
     embed = layers.constant(weights.embedding(), "embed_tokens")
+    #输出gathered的形状为 [B, L, H]，其中H=hidden_size
     gathered = network.add_gather(embed, input_ids, 0).get_output(0)
+
+    #维度重整，但这里形状没有变化，只是规范命名输出节点为embedding_out，方便后续网络层读取
     x = layers.shuffle(gathered, (batch_size, seq_len, hidden_size), "embedding_out")
     cache_inputs: list[tuple[Any, Any]] = []
     input_names = ["input_ids"]
+    past_len_input = None
     if mode == "decode":
         if seq_len != 1:
             raise ValueError("decode mode currently requires seq_len=1")
         if decode_past_len < 0 or decode_past_len >= max_seq_len:
             raise ValueError(f"decode_past_len must be in [0, {max_seq_len - 1}], got {decode_past_len}")
+        past_len_input = network.add_input("past_len", trt.int32, (1,))
+        if past_len_input is None:
+            raise RuntimeError("Failed to add runtime past_len input")
+        input_names.append("past_len")
+    if mode in {"prefill", "decode"}:
         for layer_idx in range(build_layers):
             k_name = f"layer{layer_idx}_k_cache"
             v_name = f"layer{layer_idx}_v_cache"
@@ -104,7 +124,18 @@ def build_network(
             stage = debug_stage if layer_idx == build_layers - 1 else None
             if mode == "decode":
                 k_cache, v_cache = cache_inputs[layer_idx]
-                x = layers.decoder_layer(x, layer_idx, "decode", debug_stage=stage, k_cache=k_cache, v_cache=v_cache)
+                x = layers.decoder_layer(
+                    x,
+                    layer_idx,
+                    "decode",
+                    debug_stage=stage,
+                    k_cache=k_cache,
+                    v_cache=v_cache,
+                    past_len=past_len_input,
+                )
+            elif mode == "prefill":
+                k_cache, v_cache = cache_inputs[layer_idx]
+                x = layers.decoder_layer(x, layer_idx, mode, debug_stage=stage, k_cache=k_cache, v_cache=v_cache)
             else:
                 x = layers.decoder_layer(x, layer_idx, mode, debug_stage=stage)
 
@@ -117,13 +148,14 @@ def build_network(
     elif output_hidden:
         x.name = "hidden_last_layer"
         network.mark_output(x)
-        outputs = ["hidden_last_layer"]
+        outputs = ["hidden_last_layer"]    #最终输出是hidden
     else:
         logits = layers.final_logits(x, lm_head_fp32=lm_head_fp32)
         logits.name = "logits_last"
         network.mark_output(logits)
-        outputs = ["logits_last"]
+        outputs = ["logits_last"]           #最终输出是logits
 
+    #TensorRT builder config 使用哪些 flag 和 workspace limit
     if hasattr(config, "set_flag"):
         config.set_flag(trt.BuilderFlag.FP16)
         if hasattr(trt.BuilderFlag, "OBEY_PRECISION_CONSTRAINTS"):
@@ -145,8 +177,11 @@ def build_network(
         }[weight_source],
         "activation_dtype": "fp16",
         "lm_head_dtype": "fp32" if lm_head_fp32 else "fp16",
-        "decode_strategy": "rope_kv_cache_update_plugin_plus_decode_attention_plugin" if mode == "decode" else "",
+        "decode_strategy": "runtime_past_len_rope_kv_cache_update_plugin_plus_decode_attention_plugin" if mode == "decode" else "",
+        "prefill_cache_strategy": "rope_kv_cache_update_plugin_writes_prompt_kv_cache" if mode == "prefill" else "",
         "decode_past_len": decode_past_len if mode == "decode" else None,
+        "uses_runtime_past_len": mode == "decode",
+        "uses_kv_cache_bindings": mode in {"prefill", "decode"},
         "seq_len": seq_len,
         "context_tokens": decode_past_len + 1 if mode == "decode" else seq_len,
         "batch_size": batch_size,

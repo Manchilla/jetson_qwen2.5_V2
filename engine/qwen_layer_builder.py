@@ -74,6 +74,7 @@ class QwenLayerBuilder:
         layer.name = self._name(name)
         return layer.get_output(0)
 
+    #类型转换q = self.cast(q, self.trt.float32, "attn_q_fp32")
     def cast(self, tensor: Any, dtype: Any, name: str) -> Any:
         layer = self.network.add_identity(tensor)
         layer.set_output_type(0, dtype)
@@ -243,22 +244,49 @@ class QwenLayerBuilder:
         out = self.shuffle(mm.get_output(0), (self.dims.batch_size, -1, self.dims.seq_len, self.dims.head_dim), f"{name}_rope_out")
         return self.cast(out, self.trt.float16, f"{name}_rope_out_fp16")
 
+    """
+        当多头注意力的查询头数 > KV 头数(GQA/MQA 场景），把少量 Key/Value 头重复复制多份，
+        让 KV 头总数和查询头数对齐，才能和 Q 做多头注意力计算；
+        full_attention中的调用:k = self.repeat_kv(k, "attn_k")
+        第 0 个 KV head 复制 6 次
+        第 1 个 KV head 复制 6 次
+
+        最终 head 排布是：
+
+        输出 head 0  = 原始 KV head 0
+        输出 head 1  = 原始 KV head 0
+        输出 head 2  = 原始 KV head 0
+        输出 head 3  = 原始 KV head 0
+        输出 head 4  = 原始 KV head 0
+        输出 head 5  = 原始 KV head 0
+
+        输出 head 6  = 原始 KV head 1
+        输出 head 7  = 原始 KV head 1
+        输出 head 8  = 原始 KV head 1
+        输出 head 9  = 原始 KV head 1
+        输出 head 10 = 原始 KV head 1
+        输出 head 11 = 原始 KV head 1
+
+    """
     def repeat_kv(self, x: Any, name: str) -> Any:
         if self.dims.num_attention_heads == self.dims.num_key_value_heads:
-            return x
+            return x   #[B, 2, S, 128]
+        "计算需要复制的份数：q头/kv头 = 6"
         group = self.dims.num_attention_heads // self.dims.num_key_value_heads
         slices = []
         for kv_head in range(self.dims.num_key_value_heads):
+            #从输入张量切出单个 KV 头的子张量，shape [B,1,S,D]；
             sl = self.network.add_slice(
                 x,
-                (0, kv_head, 0, 0),
-                (self.dims.batch_size, 1, self.dims.seq_len, self.dims.head_dim),
+                (0, kv_head, 0, 0),        #start切片起始坐标：batch从0，head取kv_head，seq/特征从0
+                (self.dims.batch_size, 1, self.dims.seq_len, self.dims.head_dim), #shape切片尺寸：batch不变，head只取1个，完整seq、完整单头维度
                 (1, 1, 1, 1),
             )
             sl.name = self._name(f"{name}_kv{kv_head}_slice")
-            for _ in range(group):
-                slices.append(sl.get_output(0))
-        cat = self.network.add_concatenation(slices)
+            for _ in range(group):  #把第 0/1 个 KV head 放进 slices 6 次
+                slices.append(sl.get_output(0))  #此时的slices是[6个kv_head0, 6个kv_head1]，每个 tensor 的 shape 都是：[1, 1, 3, 128]
+        #沿第一维拼接：从12个[1, 1, 3, 128]变成[1, 12, 3, 128]，即[B, heads, S, D]
+        cat = self.network.add_concatenation(slices) 
         cat.axis = 1
         cat.name = self._name(f"{name}_repeat_kv")
         return cat.get_output(0)
@@ -270,12 +298,17 @@ class QwenLayerBuilder:
         self._causal_mask = self.constant(mask, "causal_mask")
         return self._causal_mask
 
+    #仅在attention中被调用
     def full_attention(self, q: Any, k: Any, v: Any, debug_stage: str | None = None) -> Any:
         k = self.repeat_kv(k, "attn_k")
         v = self.repeat_kv(v, "attn_v")
+        #降低后面QK^T点积的误差，使用 FP32 可以降低数值误差
         q = self.cast(q, self.trt.float32, "attn_q_fp32")
         k = self.cast(k, self.trt.float32, "attn_k_fp32")
+
+        #预缩放，避免 QK^T 中间结果过大
         dot_pre_scale = 1.0 / 16.0
+        #等价于q = q * 0.0625
         q = self.elementwise(
             q,
             self.constant(np.full((1, 1, 1, 1), dot_pre_scale, dtype=np.float32), "attn_q_prescale"),
@@ -288,34 +321,79 @@ class QwenLayerBuilder:
             self.trt.ElementWiseOperation.PROD,
             "attn_k_prescaled",
         )
-        scores_layer = self.network.add_einsum([q, k], "bhqd,bhkd->bhqk")
+        """输入 shape：
+        q: [1, 12, 3, 128]
+        k: [1, 12, 3, 128]
+        输出 shape：
+        scores: [1, 12, 3, 3]"""
+        scores_layer = self.network.add_einsum([q, k], "bhqd,bhkd->bhqk")  # QK^T
         scores_layer.precision = self.trt.float32
         scores_layer.set_output_type(0, self.trt.float32)
         scores_layer.name = self._name("attn_scores")
         scores = scores_layer.get_output(0)
         scale = np.full((1, 1, 1, 1), (16.0 * 16.0) / math.sqrt(self.dims.head_dim), dtype=np.float32)
+        #最终等价于scores = QK^T / sqrt(128)
         scores = self.elementwise(scores, self.constant(scale, "attn_scale"), self.trt.ElementWiseOperation.PROD, "attn_scaled")
         if debug_stage == "attention_scores":
             return scores
+        
+        """加 causal mask，当前位置只能看自己和过去的 token，不能看未来 token。
+            当 seq_len = 3 时，mask 大概是：
+            token0 只能看 token0
+            token1 可以看 token0、token1
+            token2 可以看 token0、token1、token2
+        [
+            [0,    -inf, -inf],
+            [0,     0,   -inf],
+            [0,     0,    0  ]
+        ]
+        """
         scores = self.elementwise(scores, self.causal_mask(), self.trt.ElementWiseOperation.SUM, "attn_masked")
+        #当前scroes的 shape 是 [1, 12, 3, 3]，即[B, heads, Q, K]
+        """
+            shape 不变。
+
+            只是数值变成概率。
+
+            例如某个 head 里，softmax 后大概是：
+
+            [
+            [1.0, 0.0, 0.0],
+            [0.4, 0.6, 0.0],
+            [0.2, 0.3, 0.5]
+            ]
+        """
         probs_layer = self.network.add_softmax(scores)
         probs_layer.axes = 1 << 3
         probs_layer.name = self._name("attn_softmax")
         probs = probs_layer.get_output(0)
+        #此阶段的debug用来检查mask是否正确、softmax是否正确
         if debug_stage == "attention_probs":
             return probs
         # HF eager attention computes softmax in FP32, then casts probabilities
         # back to query dtype before the value matmul.
         probs_fp16 = self.cast(probs, self.trt.float16, "attn_probs_fp16")
+        #输出context: [1, 12, 3, 128], FP16
         ctx_layer = self.network.add_einsum([probs_fp16, v], "bhqk,bhkd->bhqd")
         ctx_layer.set_output_type(0, self.trt.float16)
         ctx_layer.name = self._name("attn_context")
         if debug_stage == "attention_context_fp32":
             return ctx_layer.get_output(0)
+        
+        #把多头合并为hidden_size维度，输出形状：[1, 3, 1536]，FP16
         return self.merge_heads(ctx_layer.get_output(0), "attn")
 
-    def kv_cache_attention(self, q: Any, k: Any, v: Any, k_cache: Any, v_cache: Any, name: str) -> Any:
-        q_rope = self.rope_kv_cache_update_plugin(q, k, v, k_cache, v_cache, name)
+    def kv_cache_attention(
+        self,
+        q: Any,
+        k: Any,
+        v: Any,
+        k_cache: Any,
+        v_cache: Any,
+        name: str,
+        past_len: Any | None = None,
+    ) -> Any:
+        q_rope, _ = self.rope_kv_cache_update_plugin(q, k, v, k_cache, v_cache, name, past_len=past_len)
         creator = self.trt.get_plugin_registry().get_plugin_creator("DecodeAttentionPlugin", "1", "")
         if creator is None:
             raise RuntimeError("DecodeAttentionPlugin creator is not registered; load build/plugins/libqwen_trt_plugins.so first")
@@ -329,13 +407,25 @@ class QwenLayerBuilder:
         plugin = creator.create_plugin(f"{name}_decode_attention", self.trt.PluginFieldCollection(fields))
         if plugin is None:
             raise RuntimeError("Failed to create DecodeAttentionPlugin")
-        layer = self.network.add_plugin_v2([q_rope, k_cache, v_cache], plugin)
+        inputs = [q_rope, k_cache, v_cache]
+        if past_len is not None:
+            inputs.append(past_len)
+        layer = self.network.add_plugin_v2(inputs, plugin)
         layer.name = self._name(f"{name}_decode_attention")
         layer.precision = self.trt.float16
         layer.set_output_type(0, self.trt.float16)
         return self.merge_heads(layer.get_output(0), "attn")
 
-    def rope_kv_cache_update_plugin(self, q: Any, k: Any, v: Any, k_cache: Any, v_cache: Any, name: str) -> Any:
+    def rope_kv_cache_update_plugin(
+        self,
+        q: Any,
+        k: Any,
+        v: Any,
+        k_cache: Any,
+        v_cache: Any,
+        name: str,
+        past_len: Any | None = None,
+    ) -> tuple[Any, Any]:
         creator = self.trt.get_plugin_registry().get_plugin_creator("RoPEKVCacheUpdatePlugin", "1", "")
         if creator is None:
             raise RuntimeError("RoPEKVCacheUpdatePlugin creator is not registered; load build/plugins/libqwen_trt_plugins.so first")
@@ -350,11 +440,15 @@ class QwenLayerBuilder:
         plugin = creator.create_plugin(f"{name}_rope_kv_cache_update", self.trt.PluginFieldCollection(fields))
         if plugin is None:
             raise RuntimeError("Failed to create RoPEKVCacheUpdatePlugin")
-        layer = self.network.add_plugin_v2([q, k, v, k_cache, v_cache], plugin)
+        inputs = [q, k, v, k_cache, v_cache]
+        if past_len is not None:
+            inputs.append(past_len)
+        layer = self.network.add_plugin_v2(inputs, plugin)
         layer.name = self._name(f"{name}_rope_kv_cache_update")
         layer.precision = self.trt.float16
         layer.set_output_type(0, self.trt.float16)
-        return layer.get_output(0)
+        layer.set_output_type(1, self.trt.float16)
+        return layer.get_output(0), layer.get_output(1)
 
     def attention(
         self,
@@ -365,13 +459,14 @@ class QwenLayerBuilder:
         k_cache: Any | None = None,
         v_cache: Any | None = None,
         debug_stage: str | None = None,
+        past_len: Any | None = None,
     ) -> Any:
         if mode in {"fp16", "prefill"}:
             return self.full_attention(q, k, v, debug_stage=debug_stage)
         if mode == "decode":
             if k_cache is None or v_cache is None:
                 raise ValueError("decode mode requires K_cache and V_cache")
-            return self.kv_cache_attention(q, k, v, k_cache, v_cache, "attn")
+            return self.kv_cache_attention(q, k, v, k_cache, v_cache, "attn", past_len=past_len)
         raise ValueError(f"Unknown mode: {mode}")
 
     def decoder_layer(
@@ -382,6 +477,7 @@ class QwenLayerBuilder:
         debug_stage: str | None = None,
         k_cache: Any | None = None,
         v_cache: Any | None = None,
+        past_len: Any | None = None,
     ) -> Any:
         prefix = f"model.layers.{layer_idx}"
         residual = x
@@ -399,7 +495,11 @@ class QwenLayerBuilder:
         if mode == "decode":
             if k_cache is None or v_cache is None:
                 raise ValueError("decode mode requires K/V cache tensors")
-            attn = self.kv_cache_attention(q, k, v, k_cache, v_cache, f"layer{layer_idx}")
+            attn = self.kv_cache_attention(q, k, v, k_cache, v_cache, f"layer{layer_idx}", past_len=past_len)
+        elif mode == "prefill" and k_cache is not None and v_cache is not None:
+            q, k = self.rope_kv_cache_update_plugin(q, k, v, k_cache, v_cache, f"layer{layer_idx}")
+            attn_debug = debug_stage if debug_stage in {"attention_scores", "attention_probs", "attention_context_fp32"} else None
+            attn = self.attention(q, k, v, mode, debug_stage=attn_debug)
         else:
             q = self.apply_rope(q, f"layer{layer_idx}_q")
             k = self.apply_rope(k, f"layer{layer_idx}_k")
