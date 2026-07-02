@@ -520,7 +520,7 @@ opt2 命中了 decode AWQLinear 的两个核心瓶颈：
 
 - 删除 `RoPEKVCacheUpdatePlugin` 内部的 3 次 device-to-device `cudaMemcpyAsync`。
 - RoPE kernel 从 const q/k 输入直接读取，直接写：
-  - q_rope output
+  - q_rope/k_rope output
   - K cache binding
   - V cache binding
 - 插件 workspace 从 `q_bytes + k_bytes` 降为 `0`。
@@ -538,12 +538,13 @@ opt2 命中了 decode AWQLinear 的两个核心瓶颈：
   - `const half* k`
   - `const half* v`
   - `half* q_out`
+  - `half* k_out`
   - `half* k_cache`
   - `half* v_cache`
 - `plugins/rope_kv_cache_kernel.cu` 中对 Q/K 的 RoPE 变为局部变量计算：
   - 读取 `first/second`
   - 调用 `apply_rope_half_pair`
-  - 写入 `q_out` 或 `k_cache`
+  - 写入 `q_out`、`k_out` 或 `k_cache`
 - `plugins/rope_kv_cache_plugin.cpp` 中：
   - `getWorkspaceSize()` 返回 `0`
   - `enqueue()` 不再调用 `cudaMemcpyAsync`

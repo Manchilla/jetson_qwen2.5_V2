@@ -77,8 +77,11 @@
 结果：
 
 - Jetson 编译产物：`build/plugins/libqwen_trt_plugins.so`
-- 当前 plugin 库包含 CUDA kernel scaffold。
-- 注意：当前尚不是完整 TensorRT IPluginV2DynamicExt 插件集合，后续阶段仍需补完整 TensorRT plugin 注册和序列化。
+- 当前 plugin 库包含完整 TensorRT `IPluginV2DynamicExt` plugin 集合：
+  - `AWQLinearPlugin`
+  - `RoPEKVCacheUpdatePlugin`
+  - `DecodeAttentionPlugin`
+- TensorRT 10 上会有 V2 plugin deprecation warning，但当前工程仍使用 `IPluginV2DynamicExt`，并已完成构建、engine 序列化、runtime 反序列化与执行验证。
 
 ## 阶段 6：FP16 TensorRT Correctness Baseline
 
@@ -143,18 +146,22 @@
 
 ## 阶段 7：Jetson 构建 AWQ PrefillEngine
 
-状态：context=256 正式 prefill plan 已通过。
+状态：context=256 正式 prefill plan 已通过，并已接入 prompt KV Cache 写入。
 
 已完成：
 
 - `engine/build_prefill_engine.py` 已支持 `--weight-source awq_plugin`，构建时加载 `build/plugins/libqwen_trt_plugins.so`。
 - 新增 `AWQPluginWeightLoader`，decoder 主干 Linear 通过 packed AWQ INT4 `qweight/qzeros/scales` 创建 `AWQLinearPlugin`，避免离线 dequant FP16 常量膨胀。
+- prefill engine 已为每层创建 `layer*_k_cache/layer*_v_cache` input binding。
+- prefill decoder layer 已调用 `RoPEKVCacheUpdatePlugin` 输出 `q_rope/k_rope`，并把整段 prompt K/V 写入 runtime 外部 KV Cache。
 - 保留阶段 6 FP16 PC 路径默认行为：`weight_source="fp16"` 仍走 `FP16WeightLoader`。
 - Jetson 已成功构建 28 层、logits 输出的正式 prefill plan：`plans/qwen2_5_1_5b_awq_prefill.plan`，metadata 标记：
   - `engine_kind = qwen_prefill_awq_plugin`
   - `seq_len = 256`
   - `num_layers = 28`
   - `outputs = ["logits_last"]`
+  - `prefill_cache_strategy = rope_kv_cache_update_plugin_writes_prompt_kv_cache`
+  - `uses_kv_cache_bindings = true`
   - `weight_quantization = awq_int4_w4a16_plugin`
   - `activation_dtype = fp16`
   - `is_final_qwen_engine = true`
@@ -165,12 +172,13 @@
 
 ## 阶段 8：Jetson 构建 AWQ DecodeEngine
 
-状态：context=256 的 28 层 KV-cache decode plan 已通过。
+状态：context=256 的 28 层 KV-cache decode plan 已通过，并已接入 runtime `past_len` binding。
 
 已完成：
 
 - `engine/build_decode_engine.py` 已支持 `--weight-source awq_plugin` 和 `--past-len`，decoder Linear 走 `AWQLinearPlugin`。
 - 新增 `RoPEKVCacheUpdatePlugin` 与 `DecodeAttentionPlugin` TensorRT `IPluginV2DynamicExt` 类，decode graph 通过 28 组 K/V cache binding 进入 KV-cache 路径。
+- decode network 新增 `past_len: int32 [1]` input binding；`RoPEKVCacheUpdatePlugin` 和 `DecodeAttentionPlugin` 均可读取 runtime `past_len`。
 - PC/WSL 已成功构建 1-layer AWQ decode regression plan：`plans/qwen_awq_decode_regression_1layer.plan`。
 - Jetson 已成功构建 28 层、logits 输出的 decode KV-cache plan：`plans/qwen2_5_1_5b_awq_decode.plan`，metadata 标记：
   - `engine_kind = qwen_decode_awq_plugin`
@@ -181,20 +189,23 @@
   - `outputs = ["logits_last"]`
   - `weight_quantization = awq_int4_w4a16_plugin`
   - `activation_dtype = fp16`
-  - `decode_strategy = rope_kv_cache_update_plugin_plus_decode_attention_plugin`
+  - `decode_strategy = runtime_past_len_rope_kv_cache_update_plugin_plus_decode_attention_plugin`
+  - `uses_runtime_past_len = true`
   - `is_final_qwen_engine = true`
 
 实现限制：
 
-- 当前 decode graph 为两段式插件链：`RoPEKVCacheUpdatePlugin` 先输出旋转后的 Q 并对外部 K/V cache binding 执行 in-place 写入，随后 `DecodeAttentionPlugin` 读取 Q 与 K/V cache 执行 GQA attention。
+- 当前 decode graph 为两段式插件链：`RoPEKVCacheUpdatePlugin` 先输出旋转后的 Q/K，并对外部 K/V cache binding 执行 in-place 写入，随后 `DecodeAttentionPlugin` 读取 Q 与 K/V cache 执行 GQA attention。
 
 ## 阶段 9：KV Cache Manager
 
-状态：部分完成。
+状态：完成基础运行时管理。
 
 结果：
 
 - `KVCacheManager` 可在 Jetson 上分配 batch=1、layers=28、kv_heads=2、max_seq_len=1024、head_dim=128 的 K/V cache。
+- `KVCacheManager` 已提供 `layer_k_cache(layer_idx)` / `layer_v_cache(layer_idx)`，runtime 可把每层 TensorRT binding 指向连续大 cache buffer 的对应 slice。
+- `KVCacheManager` 维护 `current_len`，prefill 后设置为 prompt 长度，decode 每步成功后递增。
 - Jetson smoke：
   - `kv_cache_bytes_per_tensor = 14680064`
   - `kv_cache_total_bytes = 29360128`
@@ -208,7 +219,7 @@
 
 ## 阶段 10：Runtime 与 CLI
 
-状态：scaffold 编译通过。
+状态：token id 级真实推理已跑通。
 
 结果：
 
@@ -216,7 +227,9 @@
   - `build/plugins/libqwen_trt_plugins.so`
   - `build/app/qwen_trt_cli`
   - `build/benchmark/bench_memory_smoke`
-- `LLMRuntime` 仍是 scaffold：可验证 CLI、KV cache 分配和 streaming wiring，但尚未执行真实 prefill/decode 调度。
+- `LLMRuntime` 已加载 plugin library，反序列化 prefill/decode plan，绑定 `input_ids`、`past_len`、`logits_last` 与每层 K/V cache，执行 prefill + decode loop。
+- 当前 CLI 使用 `--input-ids` 传入 token ids，输出生成 token ids；尚未接入 tokenizer/text decode。
+- Jetson smoke 输出示例：`[runtime] generated token ids: 0 0 0 0`。
 
 ## 阶段 11：DecodeAttentionPlugin 优化
 
@@ -233,8 +246,9 @@
   - `max_abs_error = 0.0013048648834228516`
   - direct C ABI 与 TensorRT plugin 输出一致。
 - 新增 `RoPEKVCacheUpdatePlugin` C++ `IPluginV2DynamicExt` 类：
-  - 输入：当前层 `q/k/v` 和该层 `k_cache/v_cache`
-  - 使用 workspace 生成旋转后的 Q 输出，并调用 `qwen_rope_kv_cache_update_fp16` 写入 K/V cache binding
+  - 输入：当前层 `q/k/v`、该层 `k_cache/v_cache`，decode 阶段还可输入 runtime `past_len`
+  - 输出：`q_rope/k_rope`
+  - 当前实现不再使用 workspace 或 device-to-device copy，直接调用 `qwen_rope_kv_cache_update_fp16` 写入 K/V cache binding
 - 新增纯 `DecodeAttentionPlugin` C++ `IPluginV2DynamicExt` 类：
   - 输入：`q_rope/k_cache/v_cache`
   - 调用 `qwen_decode_attention_fp16`

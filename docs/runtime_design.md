@@ -1,13 +1,13 @@
 # Runtime 设计记录
 
-本文根据当前工程状态说明 runtime 的作用、已经实现的代码、尚未接入的真实推理链路，以及运行推理时每个模块应该发挥的作用。
+本文根据当前工程状态说明 runtime 的作用、已经实现的代码、运行推理时每个模块发挥的作用，以及仍然缺失的 tokenizer/text decode 能力。
 
 需要先明确一个边界：当前仓库里有两套“运行”相关代码。
 
 - Python benchmark runner：`benchmark/run_trt_benchmark.py`，当前真正执行 TensorRT `execute_async_v3` 的脚本，用于 prefill/decode plan 的性能测试。
-- C++ runtime/CLI：`runtime/` 和 `app/`，当前是 runtime scaffold，已经验证 CLI、CUDA KV Cache 分配、streaming 输出，但还没有真正反序列化 TensorRT engine 并执行 prefill/decode。
+- C++ runtime/CLI：`runtime/` 和 `app/`，当前已经能执行 token id 级真实推理：加载 plugin、反序列化 prefill/decode engine、绑定 KV cache、执行 prefill、执行 decode loop，并输出生成的 token ids。
 
-所以本文会把“当前已实现状态”和“目标端到端推理流程”分开描述。
+当前仍未完成的是 tokenizer 与文本 decode，所以它还不是完整的自然语言聊天程序。
 
 ## 1. runtime 在整个系统中的作用
 
@@ -49,36 +49,38 @@ Streamer 流式输出文本
 - 反序列化 prefill/decode plan，创建 execution context。
 - 分配 input/output/KV cache GPU buffer。
 - 绑定 TensorRT input/output tensor 地址。
-- 执行 prefill，把 prompt 信息转换为 logits 和 KV Cache。
+- 执行 prefill，把 prompt 信息转换为 logits，并通过 `RoPEKVCacheUpdatePlugin` 写入 prompt KV Cache。
 - 执行 decode loop，维护 `current_len/past_len`。
 - 调用 sampler 选择 token。
 - 调用 tokenizer 解码 token，并用 streamer 输出。
 
 ## 2. 当前代码状态
 
-当前 C++ runtime 还不是完整文本生成 runtime，它是可编译、可运行的骨架。
+当前 C++ runtime 已经不是 scaffold，而是 token id 级真实推理 runtime。
 
 已完成：
 
 - `qwen_trt_cli` 命令行入口。
-- `RuntimeOptions` 传入 `runtime_config` 路径和 `prompt`。
+- `RuntimeOptions` 传入 `runtime_config`、`input_ids` 和 `max_new_tokens`。
 - `KVCacheManager` 分配 K/V cache 显存。
 - `Streamer` 将字符串刷到 stdout。
 - `Sampler` 提供 greedy top-1 的基础函数。
-- `TensorRTEngineRunner` 能检查 plan 文件是否存在。
+- `TensorRTEngineRunner` 能读取 `.plan`、创建 TensorRT runtime、反序列化 engine、创建 execution context、设置 tensor address，并调用 `enqueueV3()`。
+- `LLMRuntime` 能解析 `configs/runtime_config.json` 中的核心字段，加载 `build/plugins/libqwen_trt_plugins.so`。
+- prefill engine 能接收每层 KV cache binding，并通过 `RoPEKVCacheUpdatePlugin` 写入 prompt K/V。
+- decode engine 能接收 runtime `past_len` binding，并读取/追加同一套 KV cache。
+- C++ CLI 可以用 `--input-ids` 手动输入 256 个 token ids，完成 prefill + decode 并输出 token ids。
 - `benchmark/run_trt_benchmark.py` 能执行 TensorRT prefill/decode plan 做性能 benchmark。
 
 尚未完成：
 
-- C++ runtime 尚未解析 `configs/runtime_config.json`。
-- C++ runtime 尚未加载 `build/plugins/libqwen_trt_plugins.so`。
-- C++ runtime 尚未反序列化 prefill/decode TensorRT engine。
-- C++ runtime 尚未调用 `set_tensor_address()` / `enqueueV3()`。
 - C++ runtime 尚未接入 tokenizer。
-- 当前 prefill engine 尚未输出或写入 prompt KV Cache。
-- 当前 decode benchmark 使用 synthetic KV cache input，不能代表 prompt-aware 端到端生成。
+- `--prompt` 参数当前不会被编码成 token ids；需要传 `--input-ids`。
+- 输出端只打印 token ids，还不会 decode 成文本。
+- 当前 prefill engine 是固定 shape，要求输入 token id 数量正好等于 engine 的 `seq_len`，当前为 256。
+- sampler 只有 greedy，还没有实现 temperature/top-k/top-p。
 
-因此，当前真实的 TensorRT 性能测试入口是 Python benchmark runner；C++ runtime 是后续接入真实推理链路的承载层。
+因此，当前真实推理入口是 C++ CLI，真实性能测试入口仍主要是 Python benchmark runner。两者都执行 TensorRT engine，但用途不同：CLI 验证端到端 token-id 推理，benchmark runner 用固定输入和迭代次数测 latency/tokens/s。
 
 ## 3. 运行时模块与作用
 
@@ -88,9 +90,11 @@ Streamer 流式输出文本
 
 当前作用：
 
-- 解析两个命令行参数：
+- 解析命令行参数：
   - `--runtime-config`
   - `--prompt`
+  - `--input-ids`
+  - `--max-new-tokens`
 - 构造 `RuntimeOptions`。
 - 调用 `LLMRuntime::generate(options)`。
 
@@ -100,6 +104,8 @@ Streamer 流式输出文本
 RuntimeOptions options;
 options.runtime_config = arg_value(argc, argv, "--runtime-config", "configs/runtime_config.json");
 options.prompt = arg_value(argc, argv, "--prompt", "简单介绍一下 Jetson Orin Nano。");
+options.input_ids = parse_input_ids(arg_value(argc, argv, "--input-ids", ""));
+options.max_new_tokens = std::stoi(arg_value(argc, argv, "--max-new-tokens", ""));
 
 LLMRuntime runtime;
 return runtime.generate(options);
@@ -113,10 +119,9 @@ return runtime.generate(options);
 
 当前作用：
 
-- 作为目标 runtime 配置格式存在。
 - 记录 max sequence、max new tokens、prefill/decode engine 路径、plugin library、tokenizer 路径、sampling 和 stop 配置。
-
-当前 C++ `LLMRuntime` 尚未读取这个 JSON。真实推理接入后，它应该成为 runtime 的统一配置来源。
+- 当前 C++ `LLMRuntime` 已读取其中的核心路径和尺寸字段：`max_seq_len`、`max_new_tokens`、`batch_size`、`plugin_library`、`prefill_engine_path`、`decode_engine_path`。
+- `tokenizer_dir`、完整 sampling 和 stop 配置后续还需要接入更完整的 JSON 解析。
 
 关键字段：
 
@@ -146,7 +151,11 @@ return runtime.generate(options);
 
 当前作用：
 
-- 接收 `RuntimeOptions`。
+- 读取 `RuntimeOptions`。
+- 从 `runtime_config` 中解析 engine/plugin 路径。
+- 使用 `dlopen(..., RTLD_NOW | RTLD_GLOBAL)` 加载 plugin 动态库。
+- 创建并加载 `TensorRTEngineRunner prefill/decode`。
+- 检查 engine shape：prefill 固定 `[1, 256]`，decode 固定 `[1, 1]`。
 - 创建 `KVCacheManager`：
 
 ```cpp
@@ -154,15 +163,19 @@ KVCacheManager cache(/*layers=*/28, /*batch=*/1, /*kv_heads=*/2, /*max_seq_len=*
 ```
 
 - 调用 `cache.allocate()` 分配 K/V cache。
-- 用 `Streamer` 打印 prompt 和 cache size。
-- 输出提示：`TensorRT generation path pending real plan build.`
+- 把 `input_ids` 拷贝到 GPU。
+- 绑定 prefill 的 `input_ids`、`logits_last` 和每层 cache binding。
+- 执行 prefill `enqueueV3()`。
+- `cache.set_current_len(prefill_seq_len)`，把 prompt 长度记录为当前历史长度。
+- 把 prefill logits 拷回 host，用 greedy sampler 得到第一个新 token。
+- 绑定 decode 的 `input_ids`、`past_len`、`logits_last` 和每层 cache binding。
+- 循环执行 decode，每步把当前 token 和 `past_len` 拷到 GPU，执行 engine，更新 `cache.current_len()`，输出 token id。
 
-当前它没有真正执行 engine。真实推理中，`LLMRuntime` 应该成为核心调度器：
+当前 `LLMRuntime` 的实际调度可以概括为：
 
 ```text
 parse runtime_config
 load plugin library
-load tokenizer
 load prefill/decode engines
 allocate KV cache and IO buffers
 run prefill
@@ -170,9 +183,11 @@ sample first token
 while not stopped:
   run decode
   sample next token
-  stream decoded text
-  update current_len
+stream decoded text
+update current_len
 ```
+
+其中 `load tokenizer` 和 `stream decoded text` 还未实现；当前 stream 的是 token id。
 
 ### 3.4 `KVCacheManager`
 
@@ -239,13 +254,13 @@ void* layer_k_cache(int layer_idx);
 void* layer_v_cache(int layer_idx);
 ```
 
-原因是 decode engine 的 binding 是每层一个：
+这部分当前已经实现。原因是 prefill/decode engine 的 binding 都是每层一个：
 
 ```text
 layer0_k_cache, layer0_v_cache, ..., layer27_k_cache, layer27_v_cache
 ```
 
-而当前 `KVCacheManager` 分配的是包含全部层的连续大 buffer。runtime 需要把每个 binding 指向对应层的 cache slice。
+而 `KVCacheManager` 分配的是包含全部层的连续大 buffer。runtime 通过 `bind_cache()` 把每个 binding 指向对应层的 cache slice。
 
 ### 3.5 `TensorRTEngineRunner`
 
@@ -257,31 +272,24 @@ layer0_k_cache, layer0_v_cache, ..., layer27_k_cache, layer27_v_cache
 当前作用：
 
 - 保存 plan 路径。
-- `load()` 只检查 plan 文件是否存在：
+- `load()` 读取 plan 文件，创建 TensorRT runtime，反序列化 engine，并创建 execution context：
 
 ```cpp
 std::ifstream f(plan_path_, std::ios::binary);
-loaded_ = f.good();
+runtime_ = nvinfer1::createInferRuntime(logger());
+engine_ = runtime_->deserializeCudaEngine(plan.data(), plan.size());
+context_ = engine_->createExecutionContext();
 ```
 
-它目前没有创建：
+它现在是 TensorRT engine 的 C++ 执行封装，负责：
 
-- `nvinfer1::IRuntime`
-- `nvinfer1::ICudaEngine`
-- `nvinfer1::IExecutionContext`
-- input/output device buffer
-
-真实推理中，它应该扩展为 TensorRT engine 的 C++ 执行封装，负责：
-
-- 在反序列化前加载 plugin library。
 - 读取 `.plan` 文件并 `deserializeCudaEngine()`。
 - 创建 execution context。
 - 查询 tensor 名称、shape、dtype、input/output 模式。
-- 为 `input_ids`、`logits_last`、KV cache bindings 设置地址。
+- 为 `input_ids`、`past_len`、`logits_last`、KV cache bindings 设置地址。
 - 在 CUDA stream 上调用 `enqueueV3()`。
-- 管理输出 logits buffer。
 
-当前 Python 版本的这些逻辑已经在 `benchmark/run_trt_benchmark.py` 中实现了一部分，可以作为 C++ runner 的参考。
+plugin library 的加载由 `LLMRuntime` 在创建 runner 前完成。
 
 ### 3.6 `Sampler`
 
@@ -343,6 +351,7 @@ decode benchmark：
 
 ```text
 input_ids: [1, 1]
+past_len: [1]
 layer*_k_cache/layer*_v_cache: torch.zeros(...)
 output: logits_last
 ```
@@ -357,20 +366,17 @@ output: logits_last
 
 当前 prefill engine：
 
-- 输入：`input_ids`
+- 输入：`input_ids` 和每层 `layer*_k_cache/layer*_v_cache`
 - 输出：`logits_last`
 - attention 路径：full causal attention
 - Linear 路径：`weight_source="awq_plugin"` 时使用 `AWQLinearPlugin`
 - 不输出每层 K/V
-- 不写入 runtime 的 KV Cache
+- 通过 `RoPEKVCacheUpdatePlugin` 把每层 prompt K/V 写入 runtime 的 KV Cache
 
 它当前可以用于：
 
 - 测 prefill latency 和 tokens/s。
 - 基于完整 prompt 算出第一个新 token 的 logits。
-
-它当前不能单独完成：
-
 - 为后续 decode 准备 prompt KV Cache。
 
 ### 4.2 decode engine
@@ -381,6 +387,7 @@ output: logits_last
 
 - 输入：
   - `input_ids: [1, 1]`
+  - `past_len: [1]`
   - 每层 `layer*_k_cache`
   - 每层 `layer*_v_cache`
 - 输出：`logits_last`
@@ -388,7 +395,7 @@ output: logits_last
 - attention 路径：
   - `RoPEKVCacheUpdatePlugin`
   - `DecodeAttentionPlugin`
-- `past_len` 当前是 build-time plugin field，默认 `255`，适合固定 context benchmark。
+- `past_len` 是 runtime input binding；plugin field 中的 `past_len` 只是 fallback/static 默认值。
 
 decode engine 的语义是：
 
@@ -399,7 +406,7 @@ decode engine 的语义是：
 输出 logits_last
 ```
 
-如果 prompt KV Cache 没有提前写入，decode engine 仍然能执行，但输出不代表正确的 prompt-aware 生成。
+在 C++ runtime 中，prompt KV Cache 已由 prefill 写入，所以 decode 读取的是 prompt-aware 的同一套 cache。Python decode benchmark 为了测单 engine 性能仍然会用 synthetic/zero cache，因此 benchmark 输出不等价于自然语言生成质量。
 
 ### 4.3 plugin library
 
@@ -413,10 +420,12 @@ runtime 必须在反序列化含 plugin 的 TensorRT plan 前加载这个动态�
   - prefill/decode 都会用到。
   - 负责 AWQ INT4 packed weight + FP16 activation 的 Linear。
 - `RoPEKVCacheUpdatePlugin`
-  - 当前 decode 路径使用。
-  - 对当前 token Q/K 应用 RoPE，并写 K/V cache。
+  - prefill/decode 都会用到。
+  - 输出 `q_rope` 和 `k_rope`。
+  - prefill 时一次写入整段 prompt K/V cache。
+  - decode 时根据 runtime `past_len` 追加当前 token K/V cache。
 - `DecodeAttentionPlugin`
-  - 当前 decode 路径使用。
+  - decode 路径使用。
   - 读取 K/V cache，完成单 token decode attention。
 
 ## 5. 当前 C++ CLI 运行流程
@@ -424,32 +433,34 @@ runtime 必须在反序列化含 plugin 的 TensorRT plan 前加载这个动态�
 当前运行：
 
 ```bash
-scripts/run_cli_jetson.sh "简单介绍一下 Jetson Orin Nano。"
+scripts/run_cli_jetson.sh
 ```
 
 实际流程是：
 
 ```text
 app/main.cpp
-  -> 解析 --runtime-config 和 --prompt
+  -> 解析 --runtime-config、--input-ids、--max-new-tokens
   -> LLMRuntime::generate()
+     -> 解析 runtime_config
+     -> dlopen plugin library
+     -> 反序列化 prefill/decode TensorRT plan
      -> 创建 KVCacheManager
-     -> cudaMalloc K/V cache
-     -> Streamer 输出 prompt 和 cache size
+     -> 绑定 prefill input/output/KV cache
+     -> prefill enqueueV3()
+     -> greedy 采样第一个 token
+     -> 绑定 decode input/past_len/output/KV cache
+     -> decode loop enqueueV3()
+     -> Streamer 输出 token ids
      -> 返回
 ```
 
 当前不会执行：
 
 - tokenizer 编码
-- plugin library 加载
-- prefill engine 反序列化
-- decode engine 反序列化
-- TensorRT enqueue
-- sampler 采样真实 logits
 - token 解码
 
-所以 C++ CLI 当前用于验证 runtime scaffold，而不是最终文本生成。
+所以 C++ CLI 当前用于验证 token-id 级真实推理，而不是最终自然语言文本生成。
 
 ## 6. 当前 Python benchmark 运行流程
 
@@ -478,7 +489,7 @@ execute_async_v3() benchmark iterations
 record latency/tokens_per_second/peak memory
 ```
 
-对于 decode benchmark，所有非 `input_ids` 的输入都会被分配为 zero tensor：
+对于 decode benchmark，除 `past_len` 外，所有非 `input_ids` 的输入都会被分配为 zero tensor：
 
 ```python
 bindings[name] = torch.zeros(shape, device="cuda", dtype=dtype)
@@ -509,7 +520,7 @@ bindings[name] = torch.zeros(shape, device="cuda", dtype=dtype)
 6. tokenizer 将 prompt 编码为 input_ids
 7. KVCacheManager 分配 K/V cache
 8. Prefill engine 执行完整 prompt
-9. Prefill 阶段写入 prompt K/V cache
+9. Prefill 阶段通过 `RoPEKVCacheUpdatePlugin` 写入 prompt K/V cache
 10. Prefill 输出 logits_last
 11. Sampler 采样第一个新 token
 12. Decode loop:
@@ -525,11 +536,11 @@ bindings[name] = torch.zeros(shape, device="cuda", dtype=dtype)
 13. 遇到 eos 或 max_new_tokens 后停止
 ```
 
-其中第 9 步是当前缺口。当前 prefill engine 没有输出或写入 prompt KV Cache，因此 decode 还不能读取 prompt 记忆。
+其中 tokenizer encode/decode 是当前缺口；第 8 到第 12 步的 token-id 级推理链路已经跑通。
 
 ## 8. KV Cache 与 runtime binding 的关系
 
-decode engine 的每层输入形如：
+prefill/decode engine 的每层 cache 输入形如：
 
 ```text
 layer0_k_cache: [kv_heads, max_seq_len, head_dim]
@@ -555,34 +566,24 @@ layer_i_v_cache -> v_cache + layer_i_offset
 
 也就是每个 TensorRT binding 指向全局 cache 的对应层 slice。
 
-如果采用“prefill engine 输出每层 K/V”的路线，runtime 还要处理 56 个 prefill output binding，并把输出写入或直接绑定到这些 slice。
-
-如果采用“prefill plugin 直接写外部 KV Cache”的路线，prefill engine 也会接收每层 cache binding，plugin 直接写入同一套 cache layout，runtime 的 cache 所有权模型与 decode 一致。
+当前采用“prefill plugin 直接写外部 KV Cache”的路线。prefill engine 接收每层 cache binding，plugin 直接写入同一套 cache layout，runtime 的 cache 所有权模型与 decode 一致。
 
 ## 9. 仍需补齐的工程项
 
-为了让 C++ runtime 从 scaffold 变成真实推理 runtime，需要补齐：
+为了让 C++ runtime 从 token-id 级真实推理变成完整文本生成 runtime，需要补齐：
 
-- `RuntimeConfig` 结构体和 JSON 解析。
-- plugin library 动态加载。
-- `TensorRTEngineRunner` 的 TensorRT runtime/context/enqueueV3 实现。
 - tokenizer 接入，至少支持 prompt encode 和 token decode。
-- input/output CUDA buffer 管理。
-- `KVCacheManager` layer offset helper。
-- prefill KV Cache 写入方案：
-  - 路线 1：prefill engine 输出每层 prompt K/V，runtime 绑定或拷贝到 cache。
-  - 路线 2：prefill engine 接收 cache binding，plugin 直接写 prompt K/V。
-- decode loop 的动态 `past_len/current_len` 管理。
-- EOS 和 `max_new_tokens` 停止条件。
+- 更完整的 JSON 解析，接入 sampling/stop/tokenizer_dir 等字段。
 - sampler 从 greedy 扩展到配置中的 temperature/top-k/top-p。
 - 端到端正确性验证：同一 prompt 下，对比 HF `use_cache=True` 的逐 token 输出。
+- 稳定性能验收：区分 benchmark harness、C++ token-id runtime、自然语言 runtime。
 
 ## 10. 小结
 
-当前 runtime 模块的定位是正确的，但实现状态还处于 scaffold：
+当前 runtime 模块的定位和基本实现已经成立：
 
-- C++ runtime：验证 CLI、KV cache allocation、streamer。
-- Python benchmark runner：当前真正执行 TensorRT plan 的性能测试入口。
-- prefill engine：能跑 full prompt 并输出 `logits_last`，但没有写 prompt KV Cache。
-- decode engine：能读取和更新 cache binding，但当前 benchmark 使用 zero cache，不代表真实 prompt 记忆。
-- 下一步真实推理的关键是补齐 prefill 写 KV Cache，以及 C++ runner 的 TensorRT enqueueV3 执行链路。
+- C++ runtime：执行 token-id 级 prefill + decode + KV cache 推理。
+- Python benchmark runner：固定输入下的 TensorRT plan 性能测试入口。
+- prefill engine：能跑 full prompt，输出 `logits_last`，并写 prompt KV Cache。
+- decode engine：能根据 runtime `past_len` 读取和追加 cache。
+- 下一步关键是 tokenizer/text decode、采样策略和端到端正确性验证。

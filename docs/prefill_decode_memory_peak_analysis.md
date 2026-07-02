@@ -2,6 +2,8 @@
 
 本文分析当前工程在 Jetson 上运行 Qwen2.5-1.5B AWQ TensorRT engine 时，prefill 与 decode 两条路径的峰值内存占用。这里的“显存峰值”主要来自 `benchmark/bench_memory.sh` 中 `tegrastats` 的 `RAM used/total` 读数。由于 Jetson Orin Nano 使用统一内存架构，这个数字不是桌面独显语境下的“独立 GPU VRAM”，而是 CPU/GPU 共享系统内存中的总占用峰值。
 
+注意：本文早期数据来自阶段 13 benchmark，当时 prefill benchmark 还没有外部 KV cache binding。当前工程已经采用路线 2：prefill engine 也接收每层 `layer*_k_cache/layer*_v_cache` binding，并通过 `RoPEKVCacheUpdatePlugin` 写入 prompt KV cache。因此当前口径下，prefill 和 decode 都会显式绑定约 28 MiB 的 K/V cache；旧数据仍可作为阶段 13 优化记录，但不再代表最新 prefill engine 的输入集合。
+
 ## 1. 当前验收数据
 
 最终 benchmark 配置：
@@ -15,6 +17,7 @@
 - decode_past_len: 255
 - decode fixed shape: true
 - buffer reuse: true
+- 当前 prefill cache strategy: `RoPEKVCacheUpdatePlugin` 写 prompt KV cache
 
 最终 benchmark 结果：
 
@@ -32,6 +35,8 @@
 - decode 峰值约 `4139 MB`。
 - prefill 比 decode 高约 `176 MB`。
 - decode 额外有 KV cache tensor，但 full attention activation 很小，因此总峰值仍低于 prefill。
+
+当前 token-id runtime 改造后，轻量复测中 prefill/decode 的 `torch_cuda_peak_allocated_mb` 都约为 `28.58 MB`。原因是 prefill 现在也绑定同一套 KV cache；而旧阶段 13 表中的 prefill `0.58 MB` 是“prefill 未显式分配外部 KV cache tensor”的历史口径。
 
 ## 2. 当前内存统计口径
 
@@ -83,12 +88,14 @@ torch.cuda.max_memory_allocated()
 
 它只统计 PyTorch CUDA allocator 分配的 tensor 内存，不包含 TensorRT 自己分配的 engine 权重、activation memory、plugin device weight、CUDA context 等。因此它明显小于 tegrastats peak RAM。
 
-当前结果中：
+阶段 13 历史结果中：
 
 - prefill: `0.58056640625 MB`
 - decode: `28.580078125 MB`
 
-prefill 的 PyTorch tensor 很少，主要是 `input_ids` 和 output tensor。decode 的 PyTorch tensor 多了显式 KV cache bindings，因此 torch peak 接近 28 MB。
+当时 prefill 的 PyTorch tensor 很少，主要是 `input_ids` 和 output tensor；decode 的 PyTorch tensor 多了显式 KV cache bindings，因此 torch peak 接近 28 MB。
+
+当前工程中 prefill 也有显式 KV cache bindings，因此 prefill 的 Python benchmark 或 C++ runtime 显式 cache buffer 也会接近这 28 MB。这个变化不是模型权重变大，而是 prefill 从“只算 logits”升级为“算 logits 并写 prompt KV cache”。
 
 ### 2.3 engine_size_mb
 
@@ -153,7 +160,7 @@ K + V 合计：
 
 ## 4. Prefill 内存主要来自哪里
 
-prefill engine 没有外部 KV cache input，因此 PyTorch 侧显式分配很少。但 prefill 的 TensorRT 内部激活和 attention 计算更重。
+当前 prefill engine 有外部 KV cache input，因此 runtime/benchmark 侧会显式分配或绑定 K/V cache buffer。除此之外，prefill 的 TensorRT 内部激活和 attention 计算仍然更重。
 
 prefill 的主要内存来源包括：
 
@@ -163,6 +170,7 @@ prefill 的主要内存来源包括：
 4. full causal attention 的 score/prob/context 相关 activation。
 5. TensorRT tactic 需要的 workspace/scratch。
 6. plugin 反序列化和 device 权重。
+7. 外部 KV cache buffer，当前配置下 K+V 约 28 MiB。
 
 prefill attention 的核心区别是它一次处理 `seq_len=256`，attention score 形状接近：
 
@@ -181,13 +189,13 @@ prefill attention 的核心区别是它一次处理 `seq_len=256`，attention sc
 
 再加上 softmax probability、context、Q/K/V、MLP 中间激活和 TensorRT layer 调度需要的临时 buffer，prefill 的运行时峰值会高于 decode。
 
-当前 prefill peak RAM：
+阶段 13 历史 prefill peak RAM：
 
 ```text
 4315/7620 MB
 ```
 
-其中 `torch_cuda_peak_allocated_mb` 只有 `0.58 MB`，说明 prefill 峰值主要不是 benchmark 显式 tensor，而是 TensorRT/CUDA/plugin 在运行 engine 时产生的内存。
+其中 `torch_cuda_peak_allocated_mb` 只有 `0.58 MB`，说明当时 prefill 峰值主要不是 benchmark 显式 tensor，而是 TensorRT/CUDA/plugin 在运行 engine 时产生的内存。当前 prefill 接入外部 KV cache binding 后，显式 cache buffer 会增加约 28 MiB。
 
 ## 5. Decode 内存主要来自哪里
 
@@ -296,13 +304,14 @@ v input -> v_cache
 
 ```text
 q input -> q_rope output
-k input -> k_cache
+k input -> k_rope output -> k_cache
 v input -> v_cache
 ```
 
 对应变化：
 
 - `RoPEKVCacheUpdatePlugin::getWorkspaceSize()` 从 `q_bytes + k_bytes` 改为 `0`。
+- `RoPEKVCacheUpdatePlugin` 现在正式输出 `q_rope/k_rope`，同时把 `k_rope` 和原始 `v` 写入外部 cache。
 - TensorRT decode build log 中 scratch 从 `3584` bytes 降到 `3072` bytes。
 - decode engine size 从 `1541.305408 MB` 小幅降到 `1541.305317 MB`。
 

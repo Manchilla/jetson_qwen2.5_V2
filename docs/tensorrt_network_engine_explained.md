@@ -106,10 +106,12 @@ config = builder.create_builder_config()
   "weight_source": "awq_plugin",
   "weight_quantization": "awq_int4_w4a16_plugin",
   "activation_dtype": "fp16",
+  "prefill_cache_strategy": "rope_kv_cache_update_plugin_writes_prompt_kv_cache",
+  "uses_kv_cache_bindings": true,
   "seq_len": 256,
   "batch_size": 1,
   "num_layers": 28,
-  "inputs": ["input_ids"],
+  "inputs": ["input_ids", "layer0_k_cache", "layer0_v_cache", "..."],
   "outputs": ["logits_last"]
 }
 ```
@@ -123,13 +125,15 @@ config = builder.create_builder_config()
   "weight_source": "awq_plugin",
   "weight_quantization": "awq_int4_w4a16_plugin",
   "activation_dtype": "fp16",
-  "decode_strategy": "rope_kv_cache_update_plugin_plus_decode_attention_plugin",
+  "decode_strategy": "runtime_past_len_rope_kv_cache_update_plugin_plus_decode_attention_plugin",
   "decode_past_len": 255,
+  "uses_runtime_past_len": true,
+  "uses_kv_cache_bindings": true,
   "seq_len": 1,
   "context_tokens": 256,
   "batch_size": 1,
   "num_layers": 28,
-  "inputs": ["input_ids", "layer0_k_cache", "layer0_v_cache", "..."],
+  "inputs": ["input_ids", "past_len", "layer0_k_cache", "layer0_v_cache", "..."],
   "outputs": ["logits_last"]
 }
 ```
@@ -151,7 +155,8 @@ config = builder.create_builder_config()
 - `rmsnorm()`：搭 RMSNorm 子图。
 - `linear()`：根据权重模式选择 FP16 matmul 或 AWQ plugin。
 - `split_heads()` / `merge_heads()`：attention head 拆分与合并。
-- `apply_rope()`：prefill/full attention 路径里的 RoPE。
+- `apply_rope()`：FP16 baseline 或无 cache binding 路径里的 RoPE。
+- `rope_kv_cache_update_plugin()`：prefill/decode 共用的 RoPE + KV cache 写入 plugin 封装，返回 `q_rope/k_rope`。
 - `full_attention()`：prefill 路径的 causal attention。
 - `kv_cache_attention()`：decode 路径的 KV cache attention。
 - `decoder_layer()`：拼出完整 Qwen decoder layer。
@@ -204,8 +209,8 @@ for layer_idx in range(build_layers):
 | 第一处 `RMSNorm` | `engine/qwen_layer_builder.py::decoder_layer()` 调用 `self.rmsnorm(x, "...input_layernorm.weight")` | Cast、ElementWise、Reduce、Unary、Constant | `rmsnorm()` 内部把残差流提升到 FP32 做平方、均值、加 eps、sqrt、reciprocal，再乘 RMSNorm 权重，最后 cast 回 FP16。这里对应 attention 前的 `input_layernorm`。 |
 | `q_proj / k_proj / v_proj` | `decoder_layer()` 调用 `self.linear(norm, "...q_proj/k_proj/v_proj", ...)` | `AWQLinearPlugin` 或 TensorRT `MatrixMultiply` | 当 `weight_source="awq_plugin"` 时，`linear()` 会进入 `awq_linear_plugin()`，通过 `network.add_plugin_v2([x], plugin)` 把 Q/K/V 投影作为 AWQ INT4 权重、FP16 activation 的插件层放进 network。非 plugin 路径则是 FP16/dequant 权重 constant 加 `MatrixMultiply`。 |
 | head 拆分 | `decoder_layer()` 调用 `split_heads()` | `Shuffle` + `Transpose` | Q 被 reshape 为 `[B, num_attention_heads, S, head_dim]`，K/V 被 reshape 为 `[B, num_key_value_heads, S, head_dim]`。Qwen2.5 是 GQA，Q head 数通常大于 KV head 数。 |
-| `attention` prefill 路径 | `decoder_layer()` 的非 decode 分支：`apply_rope(q/k)` 后调用 `attention()` -> `full_attention()` | RoPE `MatrixMultiply`、`Einsum`、causal mask、`Softmax`、`Einsum` | prefill engine 一次处理完整 prompt，`seq_len=256`。RoPE 用预生成 rotary matrix 做矩阵乘，attention score 用 `bhqd,bhkd->bhqk`，再加 causal mask、softmax，最后和 V 做 `bhqk,bhkd->bhqd`。 |
-| `attention` decode 路径 | `decoder_layer()` 的 decode 分支调用 `kv_cache_attention()` | `RoPEKVCacheUpdatePlugin` + `DecodeAttentionPlugin` | decode engine 固定 `seq_len=1`。`RoPEKVCacheUpdatePlugin` 对当前 token 的 Q/K 做 RoPE，并把 K/V 写入外部 KV cache；`DecodeAttentionPlugin` 读取 `k_cache/v_cache`，完成单 token query 对历史上下文的 attention。 |
+| `attention` prefill 路径 | `decoder_layer()` 的 prefill 分支：`rope_kv_cache_update_plugin(q/k/v/cache)` 后调用 `attention()` -> `full_attention()` | `RoPEKVCacheUpdatePlugin` + `Einsum`、causal mask、`Softmax`、`Einsum` | prefill engine 一次处理完整 prompt，`seq_len=256`。`RoPEKVCacheUpdatePlugin` 输出 `q_rope/k_rope`，同时把 prompt K/V 写入外部 KV cache；full attention 继续用 TensorRT 原生层计算 prompt 内部 causal attention。 |
+| `attention` decode 路径 | `decoder_layer()` 的 decode 分支调用 `kv_cache_attention()` | `RoPEKVCacheUpdatePlugin` + `DecodeAttentionPlugin` | decode engine 固定 `seq_len=1`。`RoPEKVCacheUpdatePlugin` 根据 runtime `past_len` 对当前 token Q/K 做 RoPE，并把 K/V 追加写入外部 KV cache；`DecodeAttentionPlugin` 读取 `k_cache/v_cache`，完成单 token query 对历史上下文的 attention。 |
 | `o_proj` | `decoder_layer()` 调用 `self.linear(attn, "...o_proj", ...)` | `AWQLinearPlugin` 或 `MatrixMultiply` | attention 输出先 `merge_heads()` 回 `[B, S, H]`，再经过 `self_attn.o_proj`。AWQ plugin 模式下，`o_proj` 也在 engine 中是一个 `AWQLinearPlugin` 层。 |
 | 第一处 `residual add` | `decoder_layer()` 中 `self.elementwise(residual, attn, SUM, ...)` | TensorRT `ElementWise SUM` + Cast | 对应 attention block 的残差连接：`x = residual + o_proj(attention)`，随后 cast 到 FP16，作为 MLP 前的输入。 |
 | 第二处 `RMSNorm` | `decoder_layer()` 调用 `self.rmsnorm(x, "...post_attention_layernorm.weight")` | Cast、ElementWise、Reduce、Unary、Constant | 对应 MLP 前的 `post_attention_layernorm`，实现方式与第一处 RMSNorm 相同，只是权重 key 不同。 |
@@ -221,7 +226,13 @@ residual = x
 norm = rmsnorm(x, input_layernorm)
 q, k, v = linear(norm, q_proj), linear(norm, k_proj), linear(norm, v_proj)
 q, k, v = split_heads(q), split_heads(k), split_heads(v)
-attn = decode_kv_cache_attention(q, k, v) or prefill_full_attention(apply_rope(q), apply_rope(k), v)
+if mode == "prefill":
+    q, k = rope_kv_cache_update_plugin(q, k, v, k_cache, v_cache)
+    attn = full_attention(q, k, v)
+elif mode == "decode":
+    attn = decode_kv_cache_attention(q, k, v, k_cache, v_cache, past_len)
+else:
+    attn = prefill_full_attention(apply_rope(q), apply_rope(k), v)
 attn = linear(attn, o_proj)
 x = residual + attn
 
@@ -235,7 +246,7 @@ x = residual + down
 return x
 ```
 
-需要特别区分的是，`AWQLinearPlugin` 出现在所有 Linear 投影位置，包括 Q/K/V/O 和 MLP 的 gate/up/down；`RoPEKVCacheUpdatePlugin` 与 `DecodeAttentionPlugin` 只出现在 decode engine 的 attention 路径中。prefill engine 的 attention 仍主要由 TensorRT 原生层组成，但 Linear 投影同样可以是 `AWQLinearPlugin`。
+需要特别区分的是，`AWQLinearPlugin` 出现在所有 Linear 投影位置，包括 Q/K/V/O 和 MLP 的 gate/up/down；`RoPEKVCacheUpdatePlugin` 同时出现在 prefill 和 decode engine 中；`DecodeAttentionPlugin` 只出现在 decode engine 的 attention 路径中。prefill engine 的 attention 主体仍主要由 TensorRT 原生层组成，但 RoPE 与 prompt KV cache 写入由 plugin 完成。
 
 其中 Linear 投影包括：
 
@@ -259,10 +270,15 @@ seq_len = 256
 context_tokens = 256
 ```
 
-prefill engine 的输入只有：
+prefill engine 的输入包括：
 
 ```text
 input_ids: int32 [1, 256]
+layer0_k_cache: fp16 [num_kv_heads, max_seq_len, head_dim]
+layer0_v_cache: fp16 [num_kv_heads, max_seq_len, head_dim]
+...
+layer27_k_cache
+layer27_v_cache
 ```
 
 输出是：
@@ -275,7 +291,7 @@ prefill attention 走 `full_attention()`，主要由 TensorRT 原生层组成：
 
 - Q/K/V Linear：AWQLinearPlugin
 - split heads：Shuffle/Transpose
-- RoPE：Constant rotary matrix + MatrixMultiply + Shuffle/Cast
+- RoPE + prompt KV cache 写入：RoPEKVCacheUpdatePlugin
 - repeat_kv：Slice + Concatenation
 - QK score：Einsum
 - causal mask：Constant + ElementWise SUM
@@ -283,12 +299,16 @@ prefill attention 走 `full_attention()`，主要由 TensorRT 原生层组成：
 - context：Einsum
 - output projection：AWQLinearPlugin
 
-所以 prefill engine 中有 `AWQLinearPlugin`，但没有 decode 专用的：
+所以 prefill engine 中包含：
 
+- `AWQLinearPlugin`
 - `RoPEKVCacheUpdatePlugin`
+
+但没有 decode 专用的：
+
 - `DecodeAttentionPlugin`
 
-prefill engine 不需要外部 KV cache binding，因为它一次性处理完整上下文，attention 在 engine 内部用 full attention 计算。
+prefill engine 需要外部 KV cache binding，因为 runtime 希望 prefill 处理 prompt 的同时，把每层 prompt K/V 写入后续 decode 会读取的同一套 cache。它仍然一次性处理完整上下文，attention 主体仍在 engine 内部用 full attention 计算。
 
 ## 7. decode engine 里的 network 结构
 
@@ -305,6 +325,7 @@ decode engine 的输入包括：
 
 ```text
 input_ids: int32 [1, 1]
+past_len: int32 [1]
 layer0_k_cache: fp16 [num_kv_heads, max_seq_len, head_dim]
 layer0_v_cache: fp16 [num_kv_heads, max_seq_len, head_dim]
 ...
@@ -312,9 +333,10 @@ layer27_k_cache
 layer27_v_cache
 ```
 
-也就是说，decode engine 有 57 个输入：
+也就是说，decode engine 有 58 个输入：
 
 - 1 个 `input_ids`
+- 1 个 `past_len`
 - 28 层 K cache
 - 28 层 V cache
 
@@ -348,7 +370,7 @@ o_proj
 其中：
 
 - `RoPEKVCacheUpdatePlugin` 对当前 token 的 Q/K 做 RoPE，把当前 token 的 K/V 写入对应 layer 的 cache binding，并输出旋转后的 Q。
-- `DecodeAttentionPlugin` 从 Q、K cache、V cache 中计算单 token attention output。
+- `DecodeAttentionPlugin` 从 Q、K cache、V cache 和 runtime `past_len` 中计算单 token attention output。
 - 之后再 merge heads 并进入 `o_proj`。
 
 所以 decode engine 中同时包含：
@@ -445,9 +467,9 @@ load_plugin_library(build/plugins/libqwen_trt_plugins.so)
 
 ## 11. RoPEKVCacheUpdatePlugin 和 DecodeAttentionPlugin 在哪个 engine
 
-这两个 plugin 只在 decode engine 中出现。
+`RoPEKVCacheUpdatePlugin` 同时出现在 prefill engine 和 decode engine 中；`DecodeAttentionPlugin` 只在 decode engine 中出现。
 
-prefill engine 不需要 KV cache 输入，也不需要把当前 token 写入 cache。它直接在 `[seq_len, seq_len]` 范围内做 full causal attention。
+prefill engine 需要 KV cache 输入，但不使用 decode attention。它在 `[seq_len, seq_len]` 范围内做 full causal attention，同时用 `RoPEKVCacheUpdatePlugin` 把 prompt K/V 写入外部 cache。
 
 decode engine 则必须使用已有 KV cache：
 
@@ -462,10 +484,16 @@ RoPEKVCacheUpdatePlugin
 DecodeAttentionPlugin
 ```
 
-它们对应 metadata 中的：
+prefill metadata 中对应：
 
 ```json
-"decode_strategy": "rope_kv_cache_update_plugin_plus_decode_attention_plugin"
+"prefill_cache_strategy": "rope_kv_cache_update_plugin_writes_prompt_kv_cache"
+```
+
+decode metadata 中对应：
+
+```json
+"decode_strategy": "runtime_past_len_rope_kv_cache_update_plugin_plus_decode_attention_plugin"
 ```
 
 ## 12. AWQ INT4 权重是在 engine 里吗
@@ -513,7 +541,7 @@ plans/qwen2_5_1_5b_awq_decode.plan
 它们不是同一个 engine 的两个 profile，而是两个独立构建的 engine：
 
 - prefill engine 固定 `seq_len=256`。
-- decode engine 固定 `seq_len=1`，并固定 `decode_past_len=255`。
+- decode engine 固定 `seq_len=1`，并通过 runtime `past_len` binding 表示当前历史长度。
 
 ## 14. prefill engine 与 decode engine 的主要差异
 
@@ -521,10 +549,11 @@ plans/qwen2_5_1_5b_awq_decode.plan
 |---|---|---|
 | mode | `prefill` | `decode` |
 | input_ids shape | `[1, 256]` | `[1, 1]` |
-| KV cache input | 无 | 28 层 K/V cache，共 56 个 cache binding |
+| runtime past_len input | 无 | `past_len: [1]` |
+| KV cache input | 28 层 K/V cache，共 56 个 cache binding | 28 层 K/V cache，共 56 个 cache binding |
 | attention | full causal attention | KV cache decode attention |
 | AWQLinearPlugin | 有 | 有 |
-| RoPEKVCacheUpdatePlugin | 无 | 有 |
+| RoPEKVCacheUpdatePlugin | 有，用于 RoPE 和写 prompt KV cache | 有，用于 RoPE 和追加当前 token KV cache |
 | DecodeAttentionPlugin | 无 | 有 |
 | context_tokens | 256 | 255 past + 1 current = 256 |
 | 输出 | `logits_last` | `logits_last` |
@@ -566,13 +595,13 @@ TensorRT 原生 kernel + plugin enqueue()
 
 ## 16. 一次 decode runtime 的执行视角
 
-benchmark 中 decode 运行大致如下：
+runtime 中 decode 运行大致如下：
 
 ```text
 1. 加载 libqwen_trt_plugins.so
 2. 反序列化 qwen2_5_1_5b_awq_decode.plan
 3. 创建 execution context
-4. 分配 input_ids、56 个 KV cache tensor、output tensor
+4. 分配 input_ids、past_len、56 个 KV cache tensor、output tensor
 5. set_tensor_address 绑定所有 input/output
 6. execute_async_v3(stream)
 7. TensorRT 顺序执行 engine 中的原生层和 plugin 层
@@ -610,7 +639,7 @@ benchmark 中 decode 运行大致如下：
 
 ### 误区 5：KV cache 是 engine 内部自动保存的状态
 
-当前 decode engine 把 KV cache 设计成显式 input binding。也就是说，K/V cache tensor 由 benchmark/runtime 分配并绑定给 engine。plugin 会在这些 binding 指向的 GPU memory 上更新 cache。
+当前 prefill/decode engine 都把 KV cache 设计成显式 input binding。也就是说，K/V cache tensor 由 benchmark/runtime 分配并绑定给 engine。plugin 会在这些 binding 指向的 GPU memory 上更新 cache。engine 自身不拥有跨 enqueue 的 KV cache 状态。
 
 ## 18. 和阶段 13 优化的关系
 
