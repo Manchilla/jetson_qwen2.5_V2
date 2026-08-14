@@ -897,3 +897,34 @@ HF BF16 Qwen model
 ```
 
 理论上，AWQ 用 activation-aware 的方式选择更适合模型真实输入分布的权重量化参数；工程上，本项目保留 AutoAWQ 的 packed GEMM layout，并在 TensorRT 中通过 `AWQLinearPlugin` 直接消费 qweight/qzeros/scales，避免把权重提前反量化成 FP16，从而实现 AWQ INT4 权重、FP16 activation 的 W4A16 推理。
+
+
+
+```C++
+class Model {
+public:
+    void infer() {}
+};
+
+class Detector {
+private:
+    std::shared_ptr<Model> model;
+
+public:
+    Detector(std::shared_ptr<Model> m) : model(m) {}   //构造函数，这里使用了成员初始化列表
+
+    void run() {
+        model->infer();
+    }
+};
+
+int main() {
+    auto model = std::make_shared<Model>();
+
+    Detector d1(model);
+    Detector d2(model);
+
+    d1.run();
+    d2.run();
+}
+```

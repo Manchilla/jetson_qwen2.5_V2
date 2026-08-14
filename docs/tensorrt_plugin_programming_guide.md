@@ -23,10 +23,353 @@ TensorRT 原生层可以表达很多算子，例如：
 但当前项目有三类逻辑不适合只用 TensorRT 原生层表达：
 
 1. AWQ INT4 W4A16 Linear：需要读取 packed INT4 qweight/qzero/scales，并在 CUDA kernel 中解包、反量化、累加。
-2. prefill/decode 阶段的 RoPE + KV cache 更新：prefill 需要把整段 prompt K/V 写入外部 KV cache binding，decode 需要追加当前 token 的 K/V。
+2. prefill/decode 阶段的 RoPE + KV cache 更新：prefill 需要把整段 prompt 的 RoPE 后 K 写入外部 K cache、把原始 V 写入外部 V cache；decode 需要追加当前 token 的 RoPE 后 K 和原始 V。
 3. decode attention：需要从 K/V cache 中按 `past_len + 1` 读取历史 token 并计算单 token attention。
 
 这些逻辑如果强行用 TensorRT 原生层搭，会非常复杂，且不容易控制内存访问与 decode-only kernel 优化。因此项目把它们写成 plugin。
+
+### 1.1 三个 plugin 在整体推理链路中的位置
+
+当前项目把 Qwen 推理拆成 prefill 和 decode 两类 engine。三个 plugin 的位置可以先用一条简化链路理解：
+
+```text
+输入 token
+  -> embedding
+  -> decoder layer 0
+       -> RMSNorm
+       -> Q/K/V Linear          = AWQLinearPlugin
+       -> split heads
+       -> RoPE + 写 KV cache     = RoPEKVCacheUpdatePlugin
+       -> attention
+            prefill: TensorRT 原生 full attention 子图
+            decode:  DecodeAttentionPlugin 读取 KV cache 做单 token attention
+       -> merge heads
+       -> O Linear              = AWQLinearPlugin
+       -> residual
+       -> RMSNorm
+       -> gate/up/down Linear   = AWQLinearPlugin
+       -> residual
+  -> decoder layer 1..N 重复上述结构
+  -> final norm / logits
+```
+
+也就是说，这三个 plugin 不是额外独立的后处理模块，而是直接嵌在 transformer layer 内部：
+
+- `AWQLinearPlugin` 替代大部分 Linear 投影，是权重量化路径的核心。
+- `RoPEKVCacheUpdatePlugin` 连接 attention 前的 Q/K/V 和外部 KV cache，是 prefill/decode 共享 cache 的关键。
+- `DecodeAttentionPlugin` 只在 decode 阶段使用，是单 token 增量 attention 的核心。
+
+prefill 和 decode 的差异可以概括为：
+
+| 阶段 | 输入特点 | attention 特点 | plugin 角色 |
+|---|---|---|---|
+| prefill | 一整段 prompt，例如 `[1, 256]` | 需要处理 prompt 内部完整 causal attention | `AWQLinearPlugin` 负责量化 Linear；`RoPEKVCacheUpdatePlugin` 负责 RoPE，并把整段 prompt 的 RoPE 后 K 写入 K cache、原始 V 写入 V cache；attention 主体仍走 TensorRT 原生 full attention 子图 |
+| decode | 每次一个新 token，例如 `[1, 1]` | 需要读取历史 KV cache，对当前 token 做增量 attention | `AWQLinearPlugin` 负责单 token Linear/GEMV；`RoPEKVCacheUpdatePlugin` 追加当前 token 的 RoPE 后 K 和原始 V；`DecodeAttentionPlugin` 从 cache 读取历史 token 并计算当前 token attention |
+
+### 1.2 为什么需要 AWQLinearPlugin
+
+`AWQLinearPlugin` 解决的是“如何在 TensorRT engine 里直接消费 AWQ INT4 权重”的问题。
+
+Qwen decoder 中 Linear 非常多，包括：
+
+- attention 的 `q_proj`
+- attention 的 `k_proj`
+- attention 的 `v_proj`
+- attention 的 `o_proj`
+- MLP 的 `gate_proj`
+- MLP 的 `up_proj`
+- MLP 的 `down_proj`
+
+如果不写 `AWQLinearPlugin`，常见替代方案有两种：
+
+1. 构建 engine 前把 AWQ INT4 权重反量化成 FP16，然后用 TensorRT 原生 `MatrixMultiply`。
+2. 尝试用 TensorRT 原生层表达 INT4 unpack、zero/scale dequant 和 matmul。
+
+第一种方案实现简单，但会失去 INT4 权重压缩的主要意义。AWQ 权重原本以 packed INT4 保存，如果提前展开成 FP16，权重体积会明显变大，engine 文件和运行时权重内存都会上升。对 Jetson 这类显存和内存带宽都紧张的设备来说，这会直接影响可部署性。
+
+第二种方案理论上可以搭，但工程上不合适。AWQ GEMM layout 中：
+
+```text
+qweight: [in_features, out_features / 8] int32
+qzeros:  [num_groups, out_features / 8] int32
+scales:  [num_groups, out_features]     FP16
+```
+
+每个 `int32` 打包 8 个 4-bit 值，计算时需要：
+
+```text
+packed_w = qweight[in_col, pack_col]
+packed_z = qzeros[group, pack_col]
+w = unpack_int4(packed_w, nibble)
+z = unpack_int4(packed_z, nibble)
+scale = scales[group, out_col]
+dequant_w = (w - z) * scale
+y[row, out_col] += x[row, in_col] * dequant_w
+```
+
+这些操作涉及 bit shift、nibble 重排、group-wise scale/zero 访问和 matmul 累加。如果用 TensorRT 原生层拆开表达，会产生非常复杂的子图，大量中间 tensor 也会增加 memory pressure。更重要的是，很难针对 decode 单 token 场景做 packed-8 GEMV 这种细粒度优化。
+
+因此项目把它写成 `AWQLinearPlugin`。它的作用是：
+
+- 在 TensorRT network 中表现为一个普通 Linear layer。
+- 在 plugin 内部保存 qweight/qzeros/scales。
+- build engine 时把这些权重序列化进 `.plan`。
+- runtime 首次执行时把权重拷到 GPU。
+- `enqueue()` 中调用 CUDA kernel 直接完成 INT4 unpack、dequant 和 FP16 输出。
+
+写成 plugin 的好处是：
+
+- 保留 AWQ INT4 packed 权重，不需要提前展开成 FP16。
+- 让 `.plan` 直接携带每个 Linear 的量化权重，runtime 不必再读 safetensors。
+- CUDA kernel 可以按真实 packed layout 优化访存。
+- decode 阶段可以使用 `rows == 1` 的 GEMV 专用 kernel。
+- TensorRT 仍然把它当成一个 layer 调度，前后可以继续接原生 TensorRT 层或其他 plugin。
+
+### 1.3 为什么需要 RoPEKVCacheUpdatePlugin
+
+`RoPEKVCacheUpdatePlugin` 解决的是“RoPE 计算和 KV cache 写入如何在 prefill/decode 中统一、低开销地完成”的问题。
+
+在 transformer attention 中，Q/K 通常要先做 RoPE。与此同时，LLM 增量推理需要维护每一层的 K/V cache：
+
+```text
+prefill:
+  输入整段 prompt
+  计算每个 token 的 K/V
+  对 K 做 RoPE
+  把整段 prompt 的 RoPE 后 K 写入 K cache[0:prompt_len]
+  把整段 prompt 的原始 V 写入 V cache[0:prompt_len]
+
+decode:
+  输入当前新 token
+  计算当前 token 的 K/V
+  对当前 token 的 K 做 RoPE
+  把当前 token 的 RoPE 后 K 写入 K cache[past_len]
+  把当前 token 的原始 V 写入 V cache[past_len]
+```
+
+这个逻辑如果只用 TensorRT 原生层表达，会遇到几个问题：
+
+- RoPE 本身涉及位置相关的 sin/cos 或旋转矩阵，prefill 和 decode 的 position 处理不同。
+- K/V cache 是外部 runtime binding，plugin 需要按 `past_len` 写入指定位置。
+- decode 的 `past_len` 是运行时变化的输入，不是完全固定的 build-time 常量。
+- 如果用多个原生层组合，可能需要额外 shuffle、slice、concat、copy，推理链路会变长。
+- cache 写入本质上带 side effect，需要明确控制写入地址和 stream。
+
+`RoPEKVCacheUpdatePlugin` 把这些逻辑融合在一个 CUDA kernel 里：
+
+```text
+输入:
+  q
+  k
+  v
+  k_cache
+  v_cache
+  optional runtime past_len
+
+输出:
+  q_rope
+  k_rope
+
+副作用:
+  把 k_rope 写入 k_cache
+  把原始 v 写入 v_cache
+```
+
+它在 prefill 和 decode 中的作用不同：
+
+| 阶段 | `RoPEKVCacheUpdatePlugin` 做什么 |
+|---|---|
+| prefill | 对整段 prompt 的 Q/K 做 RoPE；输出 `q_rope/k_rope` 给后续 full attention；同时把 prompt 的 `k_rope` 写入外部 K cache，把原始 V 写入外部 V cache |
+| decode | 对当前 token 的 Q/K 做 RoPE；输出当前 token 的 `q_rope/k_rope`；根据 runtime `past_len` 把当前 token 的 `k_rope` 追加到 K cache，把原始 V 追加到 V cache |
+
+这里要特别区分 K cache 和 V cache 的内容：
+
+```text
+K cache 保存：RoPE 后的 K，也就是 k_rope。
+V cache 保存：原始 V，不做 RoPE。
+```
+
+原因是 RoPE 只作用在 Q/K 上，用于影响 QK score 的位置相关相似度；V 是被 attention probability 加权求和的 value，不参与 QK 位置旋转，所以不需要也不应该做 RoPE。后续 `DecodeAttentionPlugin` 从 K cache 读取的是已经做过 RoPE 的历史 K，从 V cache 读取的是未旋转的历史 V。
+
+写成 plugin 的好处是：
+
+- RoPE 和 cache 写入可以在一次 kernel 中完成，减少中间 tensor 和额外 kernel launch。
+- 可以直接写外部 K/V cache buffer，避免额外 device-to-device memcpy。
+- prefill 和 decode 共用同一套 cache 写入逻辑，减少两条路径的实现差异。
+- decode 阶段可以使用 runtime `past_len` 精确写入 `cache[past_len]`。
+- TensorRT engine 不需要用复杂的原生层子图表达 cache update。
+
+需要注意的是，`RoPEKVCacheUpdatePlugin` 的正式 TensorRT 输出是 `q_rope` 和 `k_rope`；写 K/V cache 是通过输入 binding 指针实现的 in-place side effect。这种设计让当前工程可以让 prefill engine 和 decode engine 共享外部 KV cache buffer，但也要求 runtime 传入的 cache binding 必须是可写 device memory。
+
+### 1.4 为什么需要 DecodeAttentionPlugin
+
+`DecodeAttentionPlugin` 解决的是“decode 阶段如何从 KV cache 中读取历史 token，并为当前单 token 计算 attention”的问题。
+
+prefill 和 decode 的 attention 形态差别很大：
+
+```text
+prefill:
+  Q shape 类似 [batch, heads, prompt_len, head_dim]
+  K/V shape 类似 [batch, heads, prompt_len, head_dim]
+  需要计算 prompt_len x prompt_len 的 causal attention
+
+decode:
+  Q shape 类似 [batch, heads, 1, head_dim]
+  K/V 来自 cache，长度是 past_len + 1
+  只需要计算当前 token 对历史 token 的 attention
+```
+
+prefill 适合用 TensorRT 原生层搭 full attention，因为它是标准的矩阵乘、mask、softmax、再乘 V 的结构。decode 不一样：每一步只处理一个 token，主要工作变成从 cache 中按 `past_len + 1` 读取 K/V，然后做小规模 attention。这个场景有几个特点：
+
+- `past_len` 每步变化。
+- K/V 不来自当前 network 内部连续 tensor，而来自外部 cache binding。
+- 需要支持 GQA：Q heads 多于 KV heads，需要把 q_head 映射到对应 kv_head。
+- 单 token attention 的 kernel launch、shared memory、访存模式与 prefill full attention 不同。
+- 如果用 TensorRT 原生层表达，通常需要 slice/cache 读取/reshape/softmax 等多个操作，调度开销和中间 tensor 会偏重。
+
+`DecodeAttentionPlugin` 把 decode attention 写成一个专用 CUDA kernel：
+
+```text
+输入:
+  q_rope
+  k_cache
+  v_cache
+  runtime past_len
+
+输出:
+  当前 token attention output
+```
+
+kernel 内部做：
+
+```text
+1. 每个 q_head 启动一个 block。
+2. 根据 GQA 映射找到对应 kv_head。
+3. 从 k_cache 读取 0..past_len 的历史 K。
+4. 计算当前 Q 与历史 K 的 score。
+5. 对 score 做 softmax。
+6. 从 v_cache 读取历史 V。
+7. 用 softmax probability 加权 V。
+8. 输出当前 token 的 attention result。
+```
+
+写成 plugin 的好处是：
+
+- 可以直接按 KV cache layout 读取历史 K/V，不需要构造大量中间 TensorRT tensor。
+- 可以按实际 `past_len + 1` 分配 shared memory，而不是按 `max_seq_len` 固定浪费。
+- 可以把 GQA 映射、score 计算、softmax、V 加权融合在一个 decode 专用 kernel 中。
+- decode 每步都是小 shape，专用 kernel 更容易减少 launch 数量和访存浪费。
+- 和 `RoPEKVCacheUpdatePlugin` 配合后，decode 路径变成“更新 cache -> 从 cache attention”，逻辑更清楚。
+
+### 1.5 三个 plugin 为什么要一起存在
+
+这三个 plugin 覆盖的是端侧 LLM 推理中最难用 TensorRT 原生层直接表达的三个点：
+
+| Plugin | 解决的核心问题 | 为什么原生层不够合适 |
+|---|---|---|
+| `AWQLinearPlugin` | 直接使用 AWQ INT4 packed 权重完成 Linear | 原生 MatMul 不能直接消费 packed INT4 + qzeros + scales；拆成原生层会有复杂 unpack/dequant 子图和大量中间 tensor |
+| `RoPEKVCacheUpdatePlugin` | RoPE 与 K/V cache 更新 | cache 写入带 runtime position 和 side effect；原生层表达会引入复杂 slice/copy/update |
+| `DecodeAttentionPlugin` | 单 token decode attention | decode 需要读取外部 KV cache、处理 runtime `past_len` 和 GQA；原生 full attention 子图不适合单 token 增量路径 |
+
+它们配合后，推理过程中的分工是：
+
+```text
+AWQLinearPlugin
+  -> 降低 Linear 权重体积和访存压力
+  -> 覆盖 decoder 中出现次数最多的投影层
+
+RoPEKVCacheUpdatePlugin
+  -> 保证 prefill 之后 cache 已经准备好
+  -> 保证 decode 每步把新 token 的 RoPE 后 K 和原始 V 写入正确位置
+
+DecodeAttentionPlugin
+  -> 在 decode 阶段直接读取 cache
+  -> 为当前 token 计算 attention output
+```
+
+因此，这三个 plugin 共同把工程从“能用 TensorRT 表达 transformer”推进到“能在 Jetson 上按 AWQ INT4、外部 KV cache、prefill/decode 分离的方式运行”。`AWQLinearPlugin` 主要服务于权重量化和 Linear 性能，`RoPEKVCacheUpdatePlugin` 主要服务于 cache 生命周期和 RoPE 数据路径，`DecodeAttentionPlugin` 主要服务于 decode 增量 attention。
+
+### 1.6 为什么当前没有把 RMSNorm 写成正式 plugin
+
+当前工程没有把 RMSNorm 作为正式 TensorRT plugin 接入。虽然 `plugins/rmsnorm_kernel.cu` 中保留了一个 CUDA kernel scaffold，并且 `qwen_plugin_kernels.h` 中也有 `qwen_rmsnorm_fp16(...)` 声明，但当前 engine builder 实际使用的是 `engine/qwen_layer_builder.py::rmsnorm()` 中的 TensorRT 原生层组合。
+
+没有优先手写 RMSNorm plugin，主要原因是：
+
+1. RMSNorm 可以用 TensorRT 原生层清楚表达。
+2. 当前真正需要自定义 kernel 的瓶颈和表达难点集中在 AWQ INT4 Linear、KV cache update、decode attention。
+3. RMSNorm 的数值稳定性比“少一个原生层子图”更重要，当前实现可以显式控制 FP32 reduction 路径。
+4. 现有 `rmsnorm_kernel.cu` 是 correctness-first 的简单 block reduction，并不是已经深度优化的生产级 RMSNorm plugin。
+5. 少接一个 plugin 可以减少序列化、版本兼容、调试和 runtime 加载复杂度。
+
+RMSNorm 的数学形式是：
+
+```text
+rms = sqrt(mean(x^2) + eps)
+y = (x / rms) * weight
+```
+
+当前工程在 TensorRT network 中把它拆成原生层：
+
+```text
+x
+  -> cast FP32
+  -> ElementWise PROD: x_fp32 * x_fp32
+  -> Reduce AVG over hidden dimension
+  -> ElementWise SUM: mean + eps
+  -> Unary SQRT
+  -> Unary RECIP
+  -> ElementWise PROD: x_fp32 * inv_rms
+  -> Constant RMSNorm weight, FP32
+  -> ElementWise PROD: normed * weight
+  -> cast FP16
+```
+
+对应代码在 `QwenLayerBuilder.rmsnorm()` 中：
+
+```python
+x_fp32 = self.cast(x, self.trt.float32, "rms_x_fp32")
+square_layer = self.network.add_elementwise(x_fp32, x_fp32, self.trt.ElementWiseOperation.PROD)
+reduce_layer = self.network.add_reduce(x2, self.trt.ReduceOperation.AVG, hidden_axis, True)
+eps_layer = self.network.add_elementwise(mean, self.scalar(eps, (1, 1, 1), np.float32), self.trt.ElementWiseOperation.SUM)
+sqrt_layer = self.network.add_unary(mean_eps, self.trt.UnaryOperation.SQRT)
+recip_layer = self.network.add_unary(rms, self.trt.UnaryOperation.RECIP)
+norm_layer = self.network.add_elementwise(x_fp32, inv, self.trt.ElementWiseOperation.PROD)
+out_layer = self.network.add_elementwise(normed, self.constant(weight, "rms_weight"), self.trt.ElementWiseOperation.PROD)
+return self.cast(out, self.trt.float16, "rms_out_fp16")
+```
+
+这里有一个重要细节：RMSNorm 内部不是简单地全程 FP16。代码会先把输入 cast 到 FP32，并且对关键层显式设置：
+
+```python
+layer.precision = self.trt.float32
+layer.set_output_type(0, self.trt.float32)
+```
+
+这样做是为了避免 transformer residual stream 中偶发较大值时，`x * x` 或 reduce 如果走 FP16 导致溢出。当前工程曾经遇到过深层 residual outlier 使 RMSNorm square/reduce 溢出的问题，因此 RMSNorm 的 square、mean、eps、sqrt、reciprocal、multiply weight 路径都尽量保持 FP32，最后再 cast 回 FP16，匹配主干 activation 的 FP16 数据流。
+
+RMSNorm 在当前 decoder 中出现三类位置：
+
+| 位置 | 调用 | 当前实现 |
+|---|---|---|
+| attention 前 | `self.rmsnorm(x, "...input_layernorm.weight")` | TensorRT 原生层子图，内部 FP32，输出 FP16 |
+| MLP 前 | `self.rmsnorm(x, "...post_attention_layernorm.weight")` | TensorRT 原生层子图，内部 FP32，输出 FP16 |
+| final norm | `self.rmsnorm(x, "model.norm.weight")` | TensorRT 原生层子图，后续接 final logits |
+
+因此，当前项目的策略是：
+
+```text
+RMSNorm:
+  用 TensorRT 原生层表达
+  内部关键计算保持 FP32
+  输出回 FP16
+  暂不作为正式 plugin 接入
+
+AWQLinear / RoPEKVCacheUpdate / DecodeAttention:
+  用 plugin 表达
+  因为它们涉及 packed INT4、cache side effect、runtime past_len、decode-only kernel 等原生层不易表达或不易优化的逻辑
+```
+
+未来如果 profiling 证明 RMSNorm 成为明显瓶颈，可以再把 `rmsnorm_kernel.cu` 升级为正式 `RMSNormPlugin`，但那时需要重新处理 shape/type inference、serialization、FP32 accumulation、epsilon、权重传递和 TensorRT 版本兼容等问题。当前阶段先用原生层实现，是更稳妥的工程取舍。
 
 ## 2. 当前 plugin 文件结构
 
@@ -389,8 +732,17 @@ layer = network.add_plugin_v2(inputs, plugin)
 
 副作用：
 
-- prefill 阶段，plugin 的 CUDA kernel 会把整段 prompt 的 K/V 写入 K/V cache 指针指向的 GPU memory。
-- decode 阶段，plugin 的 CUDA kernel 会把当前 token 的 K/V 写入 `past_len` 位置。
+- prefill 阶段，plugin 的 CUDA kernel 会把整段 prompt 的 RoPE 后 K 写入 K cache，把原始 V 写入 V cache。
+- decode 阶段，plugin 的 CUDA kernel 会把当前 token 的 RoPE 后 K 和原始 V 写入 `past_len` 位置。
+
+因此，cache 中保存的不是“RoPE 前 K/V”二元组，而是：
+
+```text
+k_cache[pos] = RoPE(K[pos])
+v_cache[pos] = V[pos]
+```
+
+后续 decode attention 直接从 `k_cache` 读取已经旋转好的历史 K，从 `v_cache` 读取未旋转的历史 V。
 
 ### 6.3 DecodeAttentionPlugin 加入 network
 
@@ -455,6 +807,120 @@ CUDA_ARCHITECTURES "87"
 ```text
 build/plugins/libqwen_trt_plugins.so
 ```
+
+### 7.1 C++ plugin wrapper 如何关联到对应的 `.cu`
+
+这里最容易误解的一点是：`awq_linear_plugin.cpp` 和 `awq_linear_kernel.cu` 并不是因为文件名前缀相同就被 CMake 或 TensorRT 自动绑定。真正的关联来自三个层面：
+
+1. 公共头文件声明。
+2. `.cu` 文件提供同名函数定义。
+3. CMake 把 `.cpp` 和 `.cu` 编译、链接进同一个 shared library。
+
+以 `AWQLinearPlugin` 为例，`awq_linear_plugin.cpp` 顶部包含：
+
+```cpp
+#include "qwen_plugin_kernels.h"
+```
+
+`qwen_plugin_kernels.h` 中声明了 C wrapper：
+
+```cpp
+extern "C" cudaError_t qwen_awq_linear_w4a16_fp16(
+    const half* x,
+    const std::int32_t* qweight,
+    const std::int32_t* qzeros,
+    const half* scales,
+    half* y,
+    int rows,
+    int in_features,
+    int out_features,
+    int group_size,
+    cudaStream_t stream);
+```
+
+然后 `awq_linear_plugin.cpp` 的 `enqueue()` 直接调用这个函数：
+
+```cpp
+auto status = qwen_awq_linear_w4a16_fp16(
+    static_cast<const half*>(inputs[0]),
+    static_cast<const std::int32_t*>(qweight_dev_),
+    static_cast<const std::int32_t*>(qzeros_dev_),
+    static_cast<const half*>(scales_dev_),
+    static_cast<half*>(outputs[0]),
+    rows,
+    in_features_,
+    out_features_,
+    group_size_,
+    stream);
+```
+
+这个函数的真实定义在 `awq_linear_kernel.cu` 中：
+
+```cpp
+extern "C" cudaError_t qwen_awq_linear_w4a16_fp16(...) {
+  if (rows == 1) {
+    awq_linear_w4a16_gemv_pack8_kernel<<<...>>>(...);
+  } else {
+    awq_linear_w4a16_kernel<<<...>>>(...);
+  }
+  return cudaGetLastError();
+}
+```
+
+也就是说，`.cpp` 只认识一个普通的 host 函数符号 `qwen_awq_linear_w4a16_fp16()`；`.cu` 负责实现这个 host wrapper，并在 wrapper 内部 launch `__global__` CUDA kernel。`extern "C"` 的作用是让这个符号按 C ABI 导出，避免 C++ name mangling 导致 `.cpp` 和 `.cu` 看到的符号名不一致。
+
+最后，`plugins/CMakeLists.txt` 把两边放进同一个 target：
+
+```cmake
+add_library(qwen_trt_plugins SHARED
+  rmsnorm_kernel.cu
+  awq_linear_kernel.cu
+  rope_kv_cache_kernel.cu
+  decode_attention_kernel.cu
+  plugin_registry.cpp
+)
+
+target_sources(qwen_trt_plugins PRIVATE
+  awq_linear_plugin.cpp
+  rope_kv_cache_plugin.cpp
+  decode_attention_plugin.cpp
+)
+```
+
+编译时大致发生的是：
+
+```text
+awq_linear_plugin.cpp  -> C++ compiler -> awq_linear_plugin.cpp.o
+awq_linear_kernel.cu   -> nvcc         -> awq_linear_kernel.cu.o
+link both objects      -> libqwen_trt_plugins.so
+```
+
+链接阶段会把 `awq_linear_plugin.cpp.o` 里未解析的 `qwen_awq_linear_w4a16_fp16` 符号，解析到 `awq_linear_kernel.cu.o` 里提供的定义。运行阶段 TensorRT 调用的是 `.cpp` 里的 `AWQLinearPlugin::enqueue()`；`enqueue()` 再调用 `.cu` 暴露的 wrapper；wrapper 最后把真正的 device kernel 提交到 TensorRT 传入的 CUDA stream。
+
+因此，cpp/cu 的对应关系可以总结为：
+
+```text
+*_plugin.cpp
+  include qwen_plugin_kernels.h
+  call qwen_xxx_fp16(..., stream)
+
+qwen_plugin_kernels.h
+  declare extern "C" qwen_xxx_fp16(...)
+
+*_kernel.cu
+  define extern "C" qwen_xxx_fp16(...)
+  launch __global__ kernel<<<grid, block, shared, stream>>>(...)
+
+CMakeLists.txt
+  compile cpp + cu into the same libqwen_trt_plugins.so
+```
+
+这也解释了几个常见错误：
+
+- 如果 `.cpp` 调用了一个 header 里声明但 `.cu` 没有定义的函数，链接时会出现 undefined reference。
+- 如果 `.cu` 文件没有加入 `qwen_trt_plugins` target，即使代码存在也不会被链接进 `.so`。
+- 如果声明和定义的参数类型、`extern "C"`、命名不一致，可能会链接失败，或者更糟糕的是运行时按错误 ABI 传参。
+- 文件名相似只是工程约定，不是机制本身；一个 `.cpp` 可以调用多个 `.cu` wrapper，一个 `.cu` 也可以提供多个 wrapper。
 
 ## 8. 构建 engine 时如何使用 plugin
 
@@ -670,10 +1136,24 @@ k_rope
 1. 对 Q 做 RoPE，输出 `q_rope`。
 2. 对 K 做 RoPE，输出 `k_rope`。
 3. 把 `k_rope` 写入 `k_cache[past_len + token]`。
-4. 把 V 写入 `v_cache[past_len + token]`。
+4. 把原始 V 写入 `v_cache[past_len + token]`。
 
-在 prefill 中，`seq_len=prompt_len`，`past_len=0`，所以一次写入整段 prompt K/V。
+在 prefill 中，`seq_len=prompt_len`，`past_len=0`，所以一次写入整段 prompt 的 RoPE 后 K 和原始 V。
 在 decode 中，`seq_len=1`，`past_len` 来自 runtime input binding，所以每次追加一个新 token。
+
+更准确地说，写入 cache 的内容是：
+
+```text
+prefill:
+  k_cache[token] = RoPE(K[token])
+  v_cache[token] = V[token]
+
+decode:
+  k_cache[past_len] = RoPE(K_current)
+  v_cache[past_len] = V_current
+```
+
+K cache 保存 RoPE 后的 K，是因为后续 attention score 计算使用的是 `Q_rope dot K_rope`。V cache 保存原始 V，是因为 V 只参与 softmax probability 之后的加权求和，不做位置旋转。
 
 阶段 13 opt5 之后，该 plugin 不再申请 workspace，也不再做 device-to-device memcpy：
 
@@ -699,7 +1179,7 @@ qwen_rope_kv_cache_update_fp16(
     stream);
 ```
 
-注意：TensorRT plugin 的正式输出是 `q_rope` 和 `k_rope`。写 K/V cache 是通过输入 binding 指针实现的 in-place side effect。这是 prefill/decode 共享同一套外部 KV cache 的关键设计。
+注意：TensorRT plugin 的正式输出是 `q_rope` 和 `k_rope`。写 K/V cache 是通过输入 binding 指针实现的 in-place side effect，其中 K cache 写入的是 RoPE 后 K，V cache 写入的是原始 V。这是 prefill/decode 共享同一套外部 KV cache 的关键设计。
 
 ## 13. DecodeAttentionPlugin 编程细节
 
@@ -750,10 +1230,10 @@ launcher 中 shared memory 按实际 `total_len = past_len + 1` 申请，而不�
 | Plugin | Prefill Engine | Decode Engine | 作用 |
 |---|---|---|---|
 | `AWQLinearPlugin` | 有 | 有 | AWQ INT4 W4A16 Linear |
-| `RoPEKVCacheUpdatePlugin` | 有 | 有 | prefill 写 prompt KV cache；decode 追加当前 token KV cache；输出 `q_rope/k_rope` |
+| `RoPEKVCacheUpdatePlugin` | 有 | 有 | prefill 写 prompt 的 RoPE 后 K cache 和原始 V cache；decode 追加当前 token 的 RoPE 后 K 和原始 V；输出 `q_rope/k_rope` |
 | `DecodeAttentionPlugin` | 无 | 有 | 使用 KV cache 做单 token attention |
 
-prefill 仍然使用 full attention 子图处理完整 prompt，但现在会先通过 `RoPEKVCacheUpdatePlugin` 得到 `q_rope/k_rope`，同时把 prompt K/V 写入外部 cache。prefill 不需要 `DecodeAttentionPlugin`，因为 prompt 内部 attention 仍由 TensorRT 原生 full attention 子图完成。
+prefill 仍然使用 full attention 子图处理完整 prompt，但现在会先通过 `RoPEKVCacheUpdatePlugin` 得到 `q_rope/k_rope`，同时把 prompt 的 RoPE 后 K 和原始 V 写入外部 cache。prefill 不需要 `DecodeAttentionPlugin`，因为 prompt 内部 attention 仍由 TensorRT 原生 full attention 子图完成。
 
 decode 需要它们，因为 decode engine 的输入包含 28 层 K/V cache binding，必须在每一步更新 cache 并从 cache 中读历史 token。
 
@@ -933,7 +1413,7 @@ Plugin 负责 TensorRT 原生层难以表达或需要深度优化的自定义算
 当前三个核心 plugin 分工是：
 
 - `AWQLinearPlugin`: 把 AWQ INT4 W4A16 Linear 作为 TensorRT layer 放入 prefill/decode engine。
-- `RoPEKVCacheUpdatePlugin`: prefill/decode 共用，完成 RoPE、输出 `q_rope/k_rope`，并写入外部 KV cache。
+- `RoPEKVCacheUpdatePlugin`: prefill/decode 共用，完成 RoPE、输出 `q_rope/k_rope`，并向外部 cache 写入 RoPE 后 K 和原始 V。
 - `DecodeAttentionPlugin`: decode-only，从 KV cache 读取历史 token 并计算 attention。
 
 plugin 进入 engine 的关键链路是：
