@@ -71,15 +71,17 @@ class AWQDequantFP16WeightLoader(AWQWeightLoader):
         return tensor.detach().cpu().numpy().astype(dtype)
 
     def linear(self, prefix: str) -> tuple[np.ndarray, np.ndarray | None]:
+        bias_key = f"{prefix}.bias"
+        bias = self.tensor(bias_key, np.float16) if self.has(bias_key) else None
         weight_key = f"{prefix}.weight"
         if self.has(weight_key):
-            return self.tensor(weight_key, np.float16), None
+            return self.tensor(weight_key, np.float16), bias
         pack = {
             "qweight": AWQWeightLoader.tensor(self, f"{prefix}.qweight"),
             "qzeros": AWQWeightLoader.tensor(self, f"{prefix}.qzeros"),
             "scales": AWQWeightLoader.tensor(self, f"{prefix}.scales"),
         }
-        return self._dequant_linear(pack["qweight"], pack["qzeros"], pack["scales"]), None
+        return self._dequant_linear(pack["qweight"], pack["qzeros"], pack["scales"]), bias
 
     def rms_weight(self, key: str) -> np.ndarray:
         return self.tensor(key, np.float16)
@@ -124,7 +126,13 @@ class AWQPluginWeightLoader(AWQDequantFP16WeightLoader):
     use_awq_linear_plugin = True
 
     def linear_plugin_fields(self, prefix: str) -> dict[str, np.ndarray | int]:
-        pack = self.linear_pack(prefix)
+        # Bypass AWQDequantFP16WeightLoader.tensor(): plugin fields must keep
+        # qweight/qzeros as the original packed int32 values from safetensors.
+        pack = {
+            "qweight": AWQWeightLoader.tensor(self, f"{prefix}.qweight"),
+            "qzeros": AWQWeightLoader.tensor(self, f"{prefix}.qzeros"),
+            "scales": AWQWeightLoader.tensor(self, f"{prefix}.scales"),
+        }
         qweight = np.ascontiguousarray(pack["qweight"].reshape(-1).astype(np.int32, copy=False))
         qzeros = np.ascontiguousarray(pack["qzeros"].reshape(-1).astype(np.int32, copy=False))
         scales = np.ascontiguousarray(pack["scales"].reshape(-1).astype(np.float16, copy=False))

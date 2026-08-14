@@ -21,6 +21,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output", default="plans/awq_linear_plugin_validation.plan")
     p.add_argument("--report", default="reference/outputs/awq_linear_plugin_validation.json")
     p.add_argument("--rows", type=int, default=1)
+    p.add_argument("--rank3", action="store_true", help="Use input shape (1, rows, in_features) instead of (rows, in_features).")
     p.add_argument("--group-size", type=int, default=128)
     return p.parse_args()
 
@@ -92,7 +93,9 @@ def main() -> int:
     if hasattr(config, "set_memory_pool_limit"):
         config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 256 << 20)
 
-    x = network.add_input("x", trt.float16, (args.rows, in_features))
+    input_shape = (1, args.rows, in_features) if args.rank3 else (args.rows, in_features)
+    output_shape = (1, args.rows, out_features) if args.rank3 else (args.rows, out_features)
+    x = network.add_input("x", trt.float16, input_shape)
     layer = network.add_plugin_v2([x], plugin)
     layer.precision = trt.float16
     layer.set_output_type(0, trt.float16)
@@ -131,14 +134,14 @@ def main() -> int:
         raise RuntimeError(f"Expected FP16 plugin output, got {output_dtype}")
 
     torch.manual_seed(123)
-    x_t = torch.randn((args.rows, in_features), device="cuda", dtype=torch.float16)
-    y_t = torch.empty((args.rows, out_features), device="cuda", dtype=torch.float16)
+    x_t = torch.randn(input_shape, device="cuda", dtype=torch.float16)
+    y_t = torch.empty(output_shape, device="cuda", dtype=torch.float16)
     torch.cuda.synchronize()
 
     qweight_t = torch.from_numpy(qweight).cuda()
     qzeros_t = torch.from_numpy(qzeros).cuda()
     scales_t = torch.from_numpy(scales).cuda()
-    direct_t = torch.empty((args.rows, out_features), device="cuda", dtype=torch.float16)
+    direct_t = torch.empty(output_shape, device="cuda", dtype=torch.float16)
     direct_status = plugin_lib.qwen_awq_linear_w4a16_fp16(
         ctypes.c_void_p(x_t.data_ptr()),
         ctypes.c_void_p(qweight_t.data_ptr()),

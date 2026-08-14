@@ -5,6 +5,7 @@
 
 namespace {
 
+  //对两个维度执行一次 RoPE 旋转。
 __device__ void apply_rope_half_pair(half& first, half& second, int position, int pair_idx, int head_dim, float rope_theta) {
   float inv_freq = powf(rope_theta, -2.0f * static_cast<float>(pair_idx) / static_cast<float>(head_dim));
   float angle = static_cast<float>(position) * inv_freq;

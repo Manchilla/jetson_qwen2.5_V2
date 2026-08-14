@@ -83,6 +83,11 @@ def build_network(
     input_ids = network.add_input("input_ids", trt.int32, (batch_size, seq_len))
     if input_ids is None:
         raise RuntimeError("Failed to add input_ids")
+    last_token_index = None
+    if mode == "prefill" and debug_stage is None and not output_hidden:
+        last_token_index = network.add_input("last_token_index", trt.int32, (1,))
+        if last_token_index is None:
+            raise RuntimeError("Failed to add last_token_index")
     
     #读取 Embedding 权重矩阵，标准 LLM 权重排布为 [vocab_size, hidden_size]
     embed = layers.constant(weights.embedding(), "embed_tokens")
@@ -93,6 +98,8 @@ def build_network(
     x = layers.shuffle(gathered, (batch_size, seq_len, hidden_size), "embedding_out")
     cache_inputs: list[tuple[Any, Any]] = []
     input_names = ["input_ids"]
+    if last_token_index is not None:
+        input_names.append("last_token_index")
     past_len_input = None
     if mode == "decode":
         if seq_len != 1:
@@ -150,7 +157,7 @@ def build_network(
         network.mark_output(x)
         outputs = ["hidden_last_layer"]    #最终输出是hidden
     else:
-        logits = layers.final_logits(x, lm_head_fp32=lm_head_fp32)
+        logits = layers.final_logits(x, lm_head_fp32=lm_head_fp32, last_token_index=last_token_index)
         logits.name = "logits_last"
         network.mark_output(logits)
         outputs = ["logits_last"]           #最终输出是logits

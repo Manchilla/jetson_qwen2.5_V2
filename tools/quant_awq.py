@@ -37,6 +37,7 @@ def main() -> int:
     output_dir = resolve_path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    #引入AutoAWQ模块，用于量化模型
     try:
         from awq import AutoAWQForCausalLM
     except Exception as exc:
@@ -58,6 +59,7 @@ def main() -> int:
 
     # Quantization is intentionally kept as a PC/WSL step. The Jetson target
     # should consume the saved qweight/scales/zeros rather than recalibrating.
+    #9.加载原始FP16模型
     model = AutoAWQForCausalLM.from_pretrained(
         str(model_dir),
         torch_dtype="auto",
@@ -66,6 +68,7 @@ def main() -> int:
         device_map=args.device_map,
         low_cpu_mem_usage=True,
     )
+    #10.awq触发量化
     model.quantize(
         tokenizer,
         quant_config=quant_config,

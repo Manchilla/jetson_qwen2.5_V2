@@ -52,6 +52,7 @@ struct RuntimeConfig {
   int layers{28};
   int kv_heads{2};
   int head_dim{128};
+  int pad_token_id{151643};
   std::filesystem::path root;
   std::filesystem::path plugin_library;
   std::filesystem::path prefill_engine_path;
@@ -150,6 +151,7 @@ RuntimeConfig load_config(const std::string& config_path) {
   cfg.max_seq_len = extract_int(text, "max_seq_len", cfg.max_seq_len);
   cfg.max_new_tokens = extract_int(text, "max_new_tokens", cfg.max_new_tokens);
   cfg.batch_size = extract_int(text, "batch_size", cfg.batch_size);
+  cfg.pad_token_id = extract_int(text, "pad_token_id", cfg.pad_token_id);
   cfg.plugin_library = resolve_path(cfg.root, extract_string(text, "plugin_library", "build/plugins/libqwen_trt_plugins.so"));
   cfg.prefill_engine_path = resolve_path(cfg.root, extract_string(text, "prefill_engine_path", "plans/qwen2_5_1_5b_awq_prefill.plan"));
   cfg.decode_engine_path = resolve_path(cfg.root, extract_string(text, "decode_engine_path", "plans/qwen2_5_1_5b_awq_decode.plan"));
@@ -202,6 +204,10 @@ bool contains_token(const std::vector<std::int64_t>& ids, std::int64_t token) {
   return std::find(ids.begin(), ids.end(), token) != ids.end();
 }
 
+bool contains_name(const std::vector<std::string>& names, const std::string& name) {
+  return std::find(names.begin(), names.end(), name) != names.end();
+}
+
 int seq_len_from_input(TensorRTEngineRunner& runner) {
   auto dims = runner.tensor_shape("input_ids");
   if (dims.nbDims != 2) {
@@ -242,9 +248,15 @@ int LLMRuntime::generate(const RuntimeOptions& options) {
               << " decode_seq_len=" << decode_seq_len << std::endl;
     return 2;
   }
-  if (static_cast<int>(options.input_ids.size()) != prefill_seq_len) {
-    std::cerr << "[runtime] current fixed-shape prefill engine requires exactly " << prefill_seq_len
-              << " input token ids; got " << options.input_ids.size() << std::endl;
+  int prompt_len = static_cast<int>(options.input_ids.size());
+  if (prompt_len > prefill_seq_len) {
+    std::cerr << "[runtime] fixed-shape prefill engine accepts at most " << prefill_seq_len
+              << " input token ids; got " << prompt_len << std::endl;
+    return 2;
+  }
+  if (prompt_len + max_new_tokens > cfg.max_seq_len) {
+    std::cerr << "[runtime] requested context would exceed max_seq_len=" << cfg.max_seq_len
+              << ": prompt_len=" << prompt_len << " max_new_tokens=" << max_new_tokens << std::endl;
     return 2;
   }
 
@@ -257,13 +269,22 @@ int LLMRuntime::generate(const RuntimeOptions& options) {
   cudaStream_t stream{};
   cudaStreamCreate(&stream);
 
+  std::vector<std::int32_t> padded_input(static_cast<std::size_t>(prefill_seq_len), static_cast<std::int32_t>(cfg.pad_token_id));
+  std::copy(options.input_ids.begin(), options.input_ids.end(), padded_input.begin());
   DeviceBuffer prefill_input(static_cast<std::size_t>(prefill_seq_len) * sizeof(std::int32_t));
-  cudaMemcpy(prefill_input.ptr, options.input_ids.data(), prefill_input.bytes, cudaMemcpyHostToDevice);
+  cudaMemcpy(prefill_input.ptr, padded_input.data(), prefill_input.bytes, cudaMemcpyHostToDevice);
+  std::int32_t last_token_index_host = static_cast<std::int32_t>(prompt_len - 1);
+  DeviceBuffer last_token_index(sizeof(std::int32_t));
+  cudaMemcpy(last_token_index.ptr, &last_token_index_host, sizeof(last_token_index_host), cudaMemcpyHostToDevice);
   std::string prefill_output_name = prefill.output_names().at(0);
   DeviceBuffer prefill_output(prefill.tensor_volume(prefill_output_name) * dtype_size(prefill.tensor_dtype(prefill_output_name)));
-  if (!prefill.set_tensor_address("input_ids", prefill_input.ptr) ||
-      !prefill.set_tensor_address(prefill_output_name, prefill_output.ptr) ||
-      !bind_cache(prefill, cache, cfg.layers)) {
+  bool prefill_bound = prefill.set_tensor_address("input_ids", prefill_input.ptr) &&
+      prefill.set_tensor_address(prefill_output_name, prefill_output.ptr) &&
+      bind_cache(prefill, cache, cfg.layers);
+  if (contains_name(prefill.input_names(), "last_token_index")) {
+    prefill_bound = prefill_bound && prefill.set_tensor_address("last_token_index", last_token_index.ptr);
+  }
+  if (!prefill_bound) {
     std::cerr << "[runtime] failed to bind prefill tensors" << std::endl;
     cudaStreamDestroy(stream);
     return 2;
@@ -274,7 +295,7 @@ int LLMRuntime::generate(const RuntimeOptions& options) {
     return 2;
   }
   cudaStreamSynchronize(stream);
-  cache.set_current_len(prefill_seq_len);
+  cache.set_current_len(prompt_len);
 
   Sampler sampler;
   Streamer streamer;

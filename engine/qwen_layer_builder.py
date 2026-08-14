@@ -150,7 +150,16 @@ class QwenLayerBuilder:
         weight, bias = self.weights.linear(prefix)
         # HF stores Linear weights as [out_features, in_features]. TensorRT
         # matmul consumes [in_features, out_features] for the right operand.
+
+        #转置：把[out_features, in_features] 变成[in_features, out_features]，再reshape成[1, in_features, out_features]，方便trt matmul使用
         w = self.constant(weight.T.copy().reshape(1, weight.shape[1], weight.shape[0]), f"{name}_weight_t")
+
+        """y = x @ w,此时
+            x: [B, S, in_features]
+            w: [1, in_features, out_features]
+        输出：
+            y: [B, S, out_features]
+        """
         layer = self.network.add_matrix_multiply(x, self.trt.MatrixOperation.NONE, w, self.trt.MatrixOperation.NONE)
         layer.name = self._name(f"{name}_matmul")
         y = layer.get_output(0)
@@ -190,15 +199,30 @@ class QwenLayerBuilder:
                 self.trt.PluginFieldType.INT32,
             ),
         ]
+        #创建插件实例
         plugin = creator.create_plugin(f"{name}_awq_linear", self.trt.PluginFieldCollection(plugin_fields))
         if plugin is None:
             raise RuntimeError(f"Failed to create AWQLinearPlugin for {prefix}")
 
+        # 创建插件层，并设置精度为 FP16
         layer = self.network.add_plugin_v2([x], plugin)
         layer.name = self._name(f"{name}_awq_linear")
         layer.precision = self.trt.float16
         layer.set_output_type(0, self.trt.float16)
-        return layer.get_output(0)
+        y = layer.get_output(0)
+        try:
+            y.dtype = self.trt.float16
+        except AttributeError:
+            pass
+        bias_key = f"{prefix}.bias"
+        if self.weights.has(bias_key):
+            y = self.elementwise(
+                y,
+                self.constant(self.weights.tensor(bias_key, np.float16).reshape(1, 1, -1), f"{name}_bias"),
+                self.trt.ElementWiseOperation.SUM,
+                f"{name}_bias_add",
+            )
+        return self.cast(y, self.trt.float16, f"{name}_awq_out_fp16")
 
     def silu(self, x: Any) -> Any:
         sig = self.activation(x, self.trt.ActivationType.SIGMOID, "silu_sigmoid")
@@ -538,14 +562,17 @@ class QwenLayerBuilder:
         x = self.elementwise(residual, down, self.trt.ElementWiseOperation.SUM, f"layer{layer_idx}_mlp_residual")
         return self.cast(x, self.trt.float16, f"layer{layer_idx}_mlp_residual_fp16")
 
-    def final_logits(self, x: Any, *, lm_head_fp32: bool = True) -> Any:
+    def final_logits(self, x: Any, *, lm_head_fp32: bool = True, last_token_index: Any | None = None) -> Any:
         x = self.rmsnorm(x, "model.norm.weight")
-        last = self.network.add_slice(
-            x,
-            (0, self.dims.seq_len - 1, 0),
-            (self.dims.batch_size, 1, self.dims.hidden_size),
-            (1, 1, 1),
-        ).get_output(0)
+        if last_token_index is None:
+            last = self.network.add_slice(
+                x,
+                (0, self.dims.seq_len - 1, 0),
+                (self.dims.batch_size, 1, self.dims.hidden_size),
+                (1, 1, 1),
+            ).get_output(0)
+        else:
+            last = self.network.add_gather(x, last_token_index, 1).get_output(0)
         last = self.shuffle(last, (self.dims.batch_size, self.dims.hidden_size), "last_hidden")
         last = self.cast(last, self.trt.float32 if lm_head_fp32 else self.trt.float16, "last_hidden")
         embed_dtype = np.float32 if lm_head_fp32 else np.float16

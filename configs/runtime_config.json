@@ -2,6 +2,7 @@
   "max_seq_len": 1024,
   "max_new_tokens": 128,
   "batch_size": 1,
+  "pad_token_id": 151643,
   "prefill_engine_path": "plans/qwen2_5_1_5b_awq_prefill.plan",
   "decode_engine_path": "plans/qwen2_5_1_5b_awq_decode.plan",
   "plugin_library": "build/plugins/libqwen_trt_plugins.so",

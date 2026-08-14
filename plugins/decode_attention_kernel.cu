@@ -35,9 +35,11 @@ __global__ void decode_attention_kernel(
   float* q_shared = score + total_len;
   float* reduce = q_shared + head_dim;
 
+  //把 Q 搬进 Shared Memory
   q_shared[tid] = __half2float(q[q_head * head_dim + tid]);
   __syncthreads();
 
+  //计算Q*K^T
   for (int pos = 0; pos < total_len; ++pos) {
     float partial = 0.0f;
     for (int dim = tid; dim < head_dim; dim += blockDim.x) {

@@ -40,7 +40,7 @@ def main() -> int:
     plugin_library = Path(args.plugin_library)
     if not plugin_library.is_absolute():
         plugin_library = root / plugin_library
-    if args.weight_source == "awq_plugin":
+    if plugin_library.exists():
         load_plugin_library(plugin_library)
 
     logger = trt.Logger(trt.Logger.VERBOSE if args.verbose else trt.Logger.INFO)
